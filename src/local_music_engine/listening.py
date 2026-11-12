@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .jobs import ACTIVE_STATUSES, cleanup_export_outputs, recover_jobs
+from .ending import ENDING_VERSION
 from .mastering import MASTERING_VERSION, master_audio
 from .qc import artifact_and_findings
 from .storage import ProjectStore, new_id, sha256_file, utc_now
@@ -28,7 +29,10 @@ def listening_copies(project: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def _current(copy: dict[str, Any]) -> bool:
-    return copy["mastering"].get("version") == MASTERING_VERSION
+    """Made by the mastering chain and the reading of the ending that are in use now."""
+
+    mastering = copy["mastering"]
+    return mastering.get("version") == MASTERING_VERSION and (mastering.get("ending") or {}).get("version") == ENDING_VERSION
 
 
 def _inherited_drive(project: dict[str, Any], candidate: dict[str, Any], copies: dict[str, dict[str, Any]]) -> float | None:
@@ -48,16 +52,31 @@ def _inherited_drive(project: dict[str, Any], candidate: dict[str, Any], copies:
     return None
 
 
-def ensure_listening_copy(store: ProjectStore, candidate_id: str, *, parent_job_id: str | None = None) -> str:
-    """Return the version's listening copy, mastering one if it has none that verifies."""
+def ensure_listening_copy(store: ProjectStore, candidate_id: str, *, parent_job_id: str | None = None,
+                          fade_ending: bool | None = None) -> str:
+    """Return the version's listening copy, mastering one if it has none that verifies.
+
+    ``fade_ending`` is the listener's choice about a cut-off ending: ``False`` keeps it as
+    made, ``True`` fades it again. Left out, a copy that exists keeps the choice it was made
+    with and a new one fades.
+    """
 
     project = store.load()
     candidate = store.find_by_id(project, "candidates", "candidateId", candidate_id)
     source_artifact = store.find_by_id(project, "artifacts", "artifactId", candidate["artifactId"])
     copies = listening_copies(project)
     existing = copies.get(source_artifact["artifactId"])
-    if existing is not None and _current(existing) and store.verify_artifact(existing)[0]:
-        return existing["artifactId"]
+    if existing is not None and _current(existing):
+        ending = existing["mastering"]["ending"]
+        made_with = ending["fadeRequested"]
+        # Only a cut-off version's copy differs by the choice; the others are the same file either way.
+        unchanged = fade_ending in (None, made_with) or ending["state"] != "cut_off"
+        if unchanged and store.verify_artifact(existing)[0]:
+            return existing["artifactId"]
+        if fade_ending is None:
+            fade_ending = made_with
+    if fade_ending is None:
+        fade_ending = True
     valid, reason = store.verify_artifact(source_artifact)
     if not valid:
         raise ValueError(reason)
@@ -65,7 +84,8 @@ def ensure_listening_copy(store: ProjectStore, candidate_id: str, *, parent_job_
     drive = _inherited_drive(project, candidate, copies)
     with store.transaction() as project:
         job = store.append_job(project, kind="listening-copy", parent_job_id=parent_job_id, parameters={
-            "candidateId": candidate_id, "sourceArtifactId": source_artifact["artifactId"], "inheritedDriveDb": drive})
+            "candidateId": candidate_id, "sourceArtifactId": source_artifact["artifactId"], "inheritedDriveDb": drive,
+            "fadeEnding": fade_ending})
         job["ownedOutputs"] = []
         store.transition_job(job, "running", stage="finalizing: mastering")
     job_id = job["jobId"]
@@ -77,7 +97,8 @@ def ensure_listening_copy(store: ProjectStore, candidate_id: str, *, parent_job_
 
         audio = source_artifact["audio"]
         mastering = master_audio(source, destination, channels=audio["channels"], sample_rate=audio["sampleRate"],
-                                 duration_seconds=audio["durationSeconds"], drive_db=drive, on_staged=staged)
+                                 duration_seconds=audio["durationSeconds"], drive_db=drive, fade_ending=fade_ending,
+                                 on_staged=staged)
         # The version carries the checks; the copy records only what mastering did and measured.
         artifact, _ = artifact_and_findings(path=destination, project_relative_path=store.relative_path(destination),
                                             artifact_kind=LISTENING_KIND, created_by_job_id=job_id,
@@ -135,8 +156,12 @@ def played_versions(project: dict[str, Any]) -> list[str]:
     return [candidate["candidateId"] for candidate in project["candidates"] if candidate["candidateId"] not in replaced]
 
 
-def master_versions(project_root: Path | str, *, candidate_id: str | None = None) -> dict[str, Any]:
-    """Make the missing listening copies of a song's versions, oldest first."""
+def master_versions(project_root: Path | str, *, candidate_id: str | None = None,
+                    fade_ending: bool | None = None) -> dict[str, Any]:
+    """Make the missing listening copies of a song's versions, oldest first.
+
+    ``fade_ending`` given also remakes the copies that were made with the other choice.
+    """
 
     store = ProjectStore(project_root)
     with store.generation_lock(lane=False):
@@ -146,7 +171,7 @@ def master_versions(project_root: Path | str, *, candidate_id: str | None = None
         made, failed = {}, {}
         for target in targets:
             try:
-                made[target] = ensure_listening_copy(store, target)
+                made[target] = ensure_listening_copy(store, target, fade_ending=fade_ending)
             except Exception as error:
                 failed[target] = f"{type(error).__name__}: {error}"
     return {"listeningArtifactIds": made, "failures": failed}

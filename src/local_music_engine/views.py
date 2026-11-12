@@ -23,6 +23,13 @@ def _artifact_path(store: ProjectStore, artifact: dict[str, Any]) -> Path | None
         return None
 
 
+def _ending_fade(copy: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The fade-out the played copy was given because the version's length ran out, if any."""
+
+    fade = ((copy or {}).get("mastering", {}).get("ending") or {}).get("fade")
+    return {key: fade[key] for key in ("startSeconds", "endSeconds", "seconds")} if fade else None
+
+
 def _edit_splice(artifacts: dict[str, dict[str, Any]], candidate: dict[str, Any], artifact: dict[str, Any]) -> dict[str, Any] | None:
     """How an edit was joined to its source; a finished copy reports its source's record."""
 
@@ -135,6 +142,7 @@ def candidate_rows(store: ProjectStore, project: dict[str, Any]) -> list[dict[st
                 "createdAt": candidate.get("createdAt"),
                 "path": str(path) if path is not None else "",
                 "listeningPath": str(listening) if listening is not None else "",
+                "endingFade": _ending_fade(copy if listening is not None else None),
                 "purpose": parameters.get("purpose"),
                 "loop": loop,
                 "loopPath": str(loop_path) if loop_path is not None else "",

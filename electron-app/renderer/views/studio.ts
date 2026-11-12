@@ -21,7 +21,7 @@ import {
 import { Player } from "../player.ts";
 import { get, isPlanTicket, isSongTicket, planTicket, set, songTicket, type InspectorTab, type State } from "../store.ts";
 import { confirmDialog, errorText, menu, toast, withBusy } from "../ui.ts";
-import { audioQualityText, checkCount, editSpliceText, isAutomaticAttempt, listeningPoints, loopReportLines, loopSummaryText, lyricQualityText, processingText, qualityLabel, remainingProblems, rhythmDiagnosticChecks, rhythmMeterText, rhythmQualityText } from "../quality.ts";
+import { audioQualityText, checkCount, editSpliceText, endingFadeText, isAutomaticAttempt, listeningPoints, loopReportLines, loopSummaryText, lyricQualityText, processingText, qualityLabel, remainingProblems, rhythmDiagnosticChecks, rhythmMeterText, rhythmQualityText } from "../quality.ts";
 import { LoopPreview } from "../loop-preview.ts";
 import { songPlanView } from "../song-plan-view.ts";
 import { comparisonChoices, comparisonVersion } from "../comparison.ts";
@@ -1165,6 +1165,7 @@ function qualityReport(version: Version): Child {
   const problems = remainingProblems(quality, version.findings);
   const points = listeningPoints(version.findings);
   const splice = editSpliceText(version);
+  const endingFade = endingFadeText(version);
   const observations = version.findings.filter((finding) => !points.includes(finding));
   const preparation = quality.preparation;
   const extended = preparation && typeof preparation.requestedDurationSeconds === "number" && typeof preparation.effectiveDurationSeconds === "number"
@@ -1174,6 +1175,7 @@ function qualityReport(version: Version): Child {
       h("span", { class: "footnote" }, `${quality.attempt}번째 시도 · 최대 ${quality.maxAttempts}회`)),
     extended && h("p", { class: "hint" }, `가사를 다 담도록 길이를 ${lengthLabel(preparation.requestedDurationSeconds)}에서 ${lengthLabel(preparation.effectiveDurationSeconds)}로 늘렸어요.`),
     splice && h("p", { class: "hint" }, splice),
+    endingFade && h("p", { class: "hint" }, endingFade),
     problems.length || points.length
       ? h("ul", { class: "findings" },
           problems.map((problem) => h("li", { class: "finding tone-warning" }, h("div", { class: "finding-head" }, h("b", null, problem)))),

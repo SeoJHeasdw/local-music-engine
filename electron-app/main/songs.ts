@@ -51,6 +51,7 @@ type RawCandidate = {
   listeningPath?: string;
   quality?: Partial<AutomaticQuality> | null;
   splice?: Version["splice"];
+  endingFade?: Version["endingFade"];
   recommended?: boolean;
   baseStylePrompt?: string | null;
   productionRules?: ProductionSnapshot | null;
@@ -381,6 +382,7 @@ export async function loadSong(folder: string, read: typeof runCli = runCli): Pr
           waveform: candidate.artifactValid ? await wavPeaks(heard) : [],
           quality: qualityFromStatus(candidate.quality),
           splice: candidate.splice ?? null,
+          endingFade: candidate.endingFade ?? null,
           recommended: Boolean(candidate.recommended || raw.recommendedCandidateId === candidate.candidateId),
           baseStylePrompt: candidate.baseStylePrompt ?? undefined,
           productionRules: candidate.productionRules ?? null,

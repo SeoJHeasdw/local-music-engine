@@ -135,6 +135,8 @@ DiT를 올렸으면 `--model`로 그 이름을 적는다.
 시간 보정의 근거로 쓰지 않는다. 자동 추천은 사람의 최종본 선택과 분리하고 새 음원은 `unreviewed`다.
 정리본마다 −9 LUFS로 마스터링한 듣기용 사본을 따로 만들어 앱이 재생하고 내보낸다. 버전 음원은 그대로이며
 `export --unmastered`로 받을 수 있다. 예전 곡은 `uv run music-engine master projects/my-song`으로 사본을 만든다.
+길이가 모자라 음악이 한창인 채로 끝난 버전은 사본에서 마지막 4초를 서서히 줄여 끝내며, `master --ending keep`으로
+그대로 둘 수 있다.
 `init --purpose bgm`으로 만든 곡은 버전마다 듣기용 사본에서 [반복용](docs/AUTO-QUALITY.md#bgm-반복용)을 자르고,
 `export --loop`로 내보낸다. 반복용이 없는 곡은 `uv run music-engine loop projects/my-song [--candidate-id <id>]`로
 만든다(`--candidate-id`를 주면 BGM이 아닌 연주곡도 된다).

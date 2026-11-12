@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from local_music_engine import mastering
+from local_music_engine.ending import ENDING_VERSION
 from local_music_engine.listening import _inherited_drive, listening_copies, master_versions
 from local_music_engine.mastering import MASTERING_VERSION, MasteringError, master_audio
 from local_music_engine.qc import inspect_wav
@@ -49,7 +50,8 @@ def _read(path: Path) -> tuple[int, np.ndarray]:
 def test_master_reaches_release_loudness_without_moving_or_resizing_the_song(tmp_path: Path) -> None:
     source, copy = tmp_path / "version.wav", tmp_path / "listening.wav"
     _write(source)
-    report = master_audio(source, copy, channels=2, sample_rate=48000, duration_seconds=8.0)
+    # The test song runs into the end of its file; what its copy does about that is in test_ending.
+    report = master_audio(source, copy, channels=2, sample_rate=48000, duration_seconds=8.0, fade_ending=False)
     assert abs(report["output"]["integratedLufs"] - mastering.TARGET_LUFS) <= 0.5
     assert report["driveInherited"] is False
     rate_in, before = _read(source)
@@ -124,12 +126,15 @@ def test_an_edit_keeps_the_level_of_the_mastered_version_it_edits() -> None:
         {"candidateId": "edit-raw", "artifactId": "a-edit-raw", "parentCandidateId": "version", "editRange": edit},
         {"candidateId": "edit", "artifactId": "a-edit", "parentCandidateId": "edit-raw", "editRange": edit},
     ]}
-    copies = {"a-version": {"mastering": {"driveDb": 7.5, "version": MASTERING_VERSION}}}
+    copies = {"a-version": {"mastering": {"driveDb": 7.5, "version": MASTERING_VERSION, "ending": {"version": ENDING_VERSION}}}}
     assert _inherited_drive(project, project["candidates"][2], copies) == 7.5
     assert _inherited_drive(project, project["candidates"][0], copies) is None
     # A drive found for an older mastering chain does not carry over to the current one.
     stale = {"a-version": {"mastering": {"driveDb": 7.5, "version": MASTERING_VERSION - 1}}}
     assert _inherited_drive(project, project["candidates"][2], stale) is None
+    # Nor does one from a copy whose ending was read by an older rule: that copy is remade first.
+    reread = {"a-version": {"mastering": {"driveDb": 7.5, "version": MASTERING_VERSION, "ending": {"version": ENDING_VERSION - 1}}}}
+    assert _inherited_drive(project, project["candidates"][2], reread) is None
 
 
 def test_a_copy_from_older_mastering_is_replaced_and_its_file_removed(song) -> None:

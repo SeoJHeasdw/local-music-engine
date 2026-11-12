@@ -297,6 +297,9 @@ def build_parser() -> argparse.ArgumentParser:
     master = subparsers.add_parser("master", help="make the missing mastered listening copies of a song's versions")
     master.add_argument("path", type=Path)
     master.add_argument("--candidate-id", help="only this version")
+    master.add_argument("--ending", choices=("fade", "keep"),
+                        help="fade a cut-off ending out (the default for a new copy) or keep it as made; "
+                             "given, copies of cut-off versions made with the other choice are remade")
 
     loop = subparsers.add_parser("loop", help="cut the missing seamless loops of a song's BGM versions")
     loop.add_argument("path", type=Path)
@@ -584,7 +587,8 @@ def run(args: argparse.Namespace) -> Any:
         return export_selected(args.path, output=args.output, candidate_id=args.candidate_id, unmastered=args.unmastered,
                                loop=args.loop)
     if args.command == "master":
-        return master_versions(args.path, candidate_id=args.candidate_id)
+        return master_versions(args.path, candidate_id=args.candidate_id,
+                               fade_ending=None if args.ending is None else args.ending == "fade")
     if args.command == "loop":
         return loop_versions(args.path, candidate_id=args.candidate_id)
     if args.command == "inspect":

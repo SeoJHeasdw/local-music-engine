@@ -94,6 +94,20 @@ def test_the_heard_song_layout_loops_24_bars_from_the_first_drum_bar(tmp_path):
     assert plan["tempo"]["residualRmsMs"] < 1
 
 
+def test_a_loop_ends_before_the_copy_starts_to_fade(tmp_path):
+    finished, listening = pair(tmp_path, groove(HEARD_LAYOUT))
+    bar = 4 * 60 / 90
+    # The copy fades from the middle of bar 26: the 24-bar loop would end at bar 28, inside the fade.
+    plan = find_loop(finished, listening, reference_bpm=90, time_signature="4", usable_end_seconds=26.5 * bar)
+    assert plan["bars"] == 16 and plan["startBar"] == 8 and plan["usableEndSeconds"] == round(26.5 * bar, 6)
+    assert plan["endSeconds"] + loop_cut.AFTER_END_SECONDS <= 26.5 * bar
+    assert "usableEndSeconds" not in find_loop(finished, listening, reference_bpm=90, time_signature="4")
+    # A fade that leaves no sixteen bars of groove before it leaves no loop.
+    with pytest.raises(LoopNotFound) as missing:
+        find_loop(finished, listening, reference_bpm=90, time_signature="4", usable_end_seconds=19 * bar)
+    assert missing.value.code == "groove_too_short"
+
+
 def test_bar_length_comes_from_the_downbeats_not_the_played_tempo_estimate(tmp_path):
     samples = groove(HEARD_LAYOUT)
     onsets, heights = kick_onsets(samples.mean(axis=1), RATE)

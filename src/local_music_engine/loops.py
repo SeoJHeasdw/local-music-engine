@@ -140,8 +140,11 @@ def ensure_loop_copy(store: ProjectStore, candidate_id: str, *, parent_job_id: s
     source = store.resolve_artifact(listening)
     try:
         try:
+            # A copy that fades out is not the song at its own level from there on.
+            fade = (listening["mastering"].get("ending") or {}).get("fade")
             plan = find_loop(analysis, source, reference_bpm=_reference_bpm(candidate, request),
-                             time_signature=request.get("time_signature"))
+                             time_signature=request.get("time_signature"),
+                             usable_end_seconds=fade["startSeconds"] if fade else None)
         except LoopNotFound as missing:
             with store.transaction() as project:
                 current = store.find_by_id(project, "jobs", "jobId", job_id)

@@ -51,6 +51,7 @@ KICK_FLOOR = 0.1                # of the song's peak; the heard song's low band 
 MERGE_SECONDS = 0.05            # rises closer than this are one hit
 PRE_ONSET_SECONDS = 0.030       # the cut sits this far before the downbeat kick
 CROSSFADE_SECONDS = 0.020
+AFTER_END_SECONDS = 0.3         # read after the loop's end: the seam's 20 ms and the 0.28 s its level is checked on
 LINEAR_FADE_CORRELATION = 0.5
 GRID_TOLERANCE_SECONDS = 0.015  # a kick this close to a bar line is that bar's downbeat
 BAR_SEARCH = 0.03               # bar length is searched within ±3% of four played beats
@@ -286,8 +287,11 @@ def _distances(features: np.ndarray) -> np.ndarray:
     return np.sqrt(np.mean(difference ** 2, axis=2))
 
 
-def choose_loop(grid: dict[str, Any], features: np.ndarray) -> dict[str, Any]:
-    """The longest whole-bar loop whose ends match, then the closest match, then the earliest."""
+def choose_loop(grid: dict[str, Any], features: np.ndarray, *, usable_end_seconds: float | None = None) -> dict[str, Any]:
+    """The longest whole-bar loop whose ends match, then the closest match, then the earliest.
+
+    With ``usable_end_seconds``, only loops whose end and the audio read just after it lie before it.
+    """
 
     bars = len(features)
     kicks = grid["downbeatKicks"]
@@ -308,6 +312,8 @@ def choose_loop(grid: dict[str, Any], features: np.ndarray) -> dict[str, Any]:
         for start in range(0, bars - length - 1):
             end = start + length
             if not (start in kicks and end in kicks and end + 1 in kicks):
+                continue
+            if usable_end_seconds is not None and kicks[end] + AFTER_END_SECONDS > usable_end_seconds:
                 continue
             any_kicks = True
             # The wrap jumps from the end's tempo back to the start's; they must be the same to the ear.
@@ -331,8 +337,14 @@ def _rms_db(audio: np.ndarray) -> float:
 
 
 def find_loop(analysis: Path | str, listening: Path | str, *, reference_bpm: float | None,
-              time_signature: str | None) -> dict[str, Any]:
-    """Where to cut, measured on ``analysis`` (the finished version); raises :class:`LoopNotFound`."""
+              time_signature: str | None, usable_end_seconds: float | None = None) -> dict[str, Any]:
+    """Where to cut, measured on ``analysis`` (the finished version); raises :class:`LoopNotFound`.
+
+    ``usable_end_seconds`` is where the listening copy stops being the song at its own level
+    (its fade-out starts there). The loop, the 20 ms its seam is mixed from and the stretch
+    its two ends are compared on all end before that. The bars are matched on ``analysis``,
+    which does not fade.
+    """
 
     analysis, listening = Path(analysis), Path(listening)
     warnings = []
@@ -356,7 +368,7 @@ def find_loop(analysis: Path | str, listening: Path | str, *, reference_bpm: flo
     while bar_time(grid, bars + 1) <= len(mono) / rate:
         bars += 1
     features = bar_features(mono, rate, grid, bars)
-    choice = choose_loop(grid, features)
+    choice = choose_loop(grid, features, usable_end_seconds=usable_end_seconds)
     # Both ends sit the same distance before their own measured kick, so the groove carries on.
     start_kick = grid["downbeatKicks"][choice["startBar"]]
     end_kick = grid["downbeatKicks"][choice["endBar"]]
@@ -378,6 +390,7 @@ def find_loop(analysis: Path | str, listening: Path | str, *, reference_bpm: flo
                       "residualMaxMs": round(grid["residualMaxSeconds"] * 1000, 2),
                       "downbeatKicks": len(grid["downbeatKicks"])},
             "match": {key: choice[key] for key in ("score", "threshold", "controlPairs", "candidates")},
+            **({} if usable_end_seconds is None else {"usableEndSeconds": round(usable_end_seconds, 6)}),
             "warnings": warnings}
 
 

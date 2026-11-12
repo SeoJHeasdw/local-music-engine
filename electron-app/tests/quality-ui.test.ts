@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ActiveTask, AutomaticQuality, Finding, RhythmDiagnostics, RhythmQuality, Song, TaskOutcome, Version } from "../shared.ts";
 import { findingCopy, versionSourceParent, versionTree } from "../renderer/format.ts";
-import { audioQualityText, checkCount, editSpliceText, isAutomaticAttempt, listeningPoints, lyricQualityText, processingText, qualityLabel, remainingProblems, rhythmDiagnosticChecks, rhythmMeterText, rhythmQualityText, TaskListeningFocus } from "../renderer/quality.ts";
+import { audioQualityText, checkCount, editSpliceText, endingFadeText, isAutomaticAttempt, listeningPoints, lyricQualityText, processingText, qualityLabel, remainingProblems, rhythmDiagnosticChecks, rhythmMeterText, rhythmQualityText, TaskListeningFocus } from "../renderer/quality.ts";
 
 const quality = (change: Partial<AutomaticQuality> = {}): AutomaticQuality => ({
   status: "passed", summary: "자동 검사 통과", groupId: "batch-slot", attempt: 1, maxAttempts: 4,
@@ -428,6 +428,13 @@ test("an untidied played copy is something to act on, and an edit says what stay
   assert.match(editSpliceText({ ...edit, splice: { applied: false, reason: "source_not_preserved_by_engine" } })!, /엔진이 만든 그대로/);
   assert.equal(editSpliceText({ ...edit, splice: null }), null);  // made before edits were joined this way
   assert.equal(editSpliceText({ editRange: null, splice: { applied: true } }), null);
+});
+
+test("a version whose length ran out says what the played file does about its ending", () => {
+  assert.equal(endingFadeText({ endingFade: { startSeconds: 115.65, endSeconds: 119.65, seconds: 4 } }),
+    "음악이 끝나기 전에 길이가 다 돼서, 듣는 파일은 마지막 4초(115.7초부터)를 서서히 줄여 끝냈어요. 만든 음원은 그대로예요.");
+  assert.equal(endingFadeText({ endingFade: null }), null);
+  assert.equal(endingFadeText({}), null);  // a copy made before endings were measured
 });
 
 test("a take repaired while it was made is the requested version, with the unrepaired take to compare against", () => {

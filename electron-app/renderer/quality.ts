@@ -49,6 +49,14 @@ export function editSpliceText(version: Pick<Version, "splice" | "editRange" | "
   return `${span}만 새로 만든 소리예요. 그 밖은 고치기 전 버전과 샘플 하나까지 같아요.`;
 }
 
+/** For a version whose length ran out while the music was playing: what the played file does about it. */
+export function endingFadeText(version: Pick<Version, "endingFade">): string | null {
+  const fade = version.endingFade;
+  if (!fade) return null;
+  const seconds = (value: number) => Number(value.toFixed(1)).toString();
+  return `음악이 끝나기 전에 길이가 다 돼서, 듣는 파일은 마지막 ${seconds(fade.seconds)}초(${seconds(fade.startSeconds)}초부터)를 서서히 줄여 끝냈어요. 만든 음원은 그대로예요.`;
+}
+
 export function qualityLabel(version: Pick<Version, "quality" | "findings">): { label: string; tone: string } | null {
   const quality = version.quality;
   if (!quality) return null;

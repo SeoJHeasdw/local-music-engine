@@ -241,6 +241,8 @@ export type Version = {
   quality?: AutomaticQuality | null;
   /** How an edit was joined to the version it edits. */
   splice?: EditSplice | null;
+  /** The fade-out the played file was given because the version's length ran out mid-music. */
+  endingFade?: { startSeconds: number; endSeconds: number; seconds: number } | null;
   recommended?: boolean;
   baseStylePrompt?: string;
   productionRules?: ProductionSnapshot | null;

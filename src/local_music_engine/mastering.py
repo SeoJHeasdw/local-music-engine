@@ -11,6 +11,12 @@ Versions stay unmastered: an edit repaints and splices the engine's own samples,
 mastering those twice would change the song outside the edit. The listening copy is a
 separate artifact that the app plays and that export writes. An edit's copy reuses
 the drive of the version it edits, so the song keeps one level.
+
+A version whose length ran out while the music was still playing (:mod:`.ending`) fades
+out in its copy over the last seconds of music, after the limiter, so the song ends
+instead of stopping. The drive is found as if there were no fade, so nothing before the
+fade differs from a copy made without it; the copy measures a little under the target
+(0.1 LU for four seconds of a two-minute song).
 """
 
 from __future__ import annotations
@@ -22,10 +28,13 @@ import re
 import shutil
 import subprocess
 import tempfile
+import wave
 from pathlib import Path
 from typing import Any, Callable
 
-MASTERING_VERSION = 2
+from .ending import fade_plan, measure_ending
+
+MASTERING_VERSION = 3
 TARGET_LUFS = -9.0
 # The limiter runs at four times the sample rate so it sees the peaks between samples.
 # Limiting at the sample rate left 20 of 73 saved songs above -1 dBTP (up to +0.7);
@@ -42,11 +51,13 @@ class MasteringError(RuntimeError):
     """The listening copy could not be made; the version itself is unaffected."""
 
 
-def chain(drive_db: float, channels: int, sample_rate: int) -> str:
+def chain(drive_db: float, channels: int, sample_rate: int, fade: dict[str, Any] | None = None) -> str:
     widen = "stereotools=slev=1.35," if channels == 2 else ""
+    # The fade is placed in frames of the version; the limiter's look-ahead is compensated, so they line up.
+    ending = f",afade=t=out:ss={fade['startFrame']}:ns={fade['frames']}:curve={fade['curve']}" if fade else ""
     return ("highpass=f=25,acompressor=threshold=0.1:ratio=2.5:attack=20:release=200:knee=4,"
             f"{widen}volume={drive_db:.2f}dB,aresample={sample_rate * OVERSAMPLING},"
-            f"alimiter=limit={LIMIT}:attack=5:release=60:level=0:latency=1,aresample={sample_rate}")
+            f"alimiter=limit={LIMIT}:attack=5:release=60:level=0:latency=1,aresample={sample_rate}{ending}")
 
 
 def _ffmpeg() -> str:
@@ -129,12 +140,14 @@ def find_drive(source: Path | str, channels: int, sample_rate: int, target_lufs:
 
 
 def master_audio(source: Path | str, destination: Path | str, *, channels: int, sample_rate: int,
-                 duration_seconds: float, drive_db: float | None = None, on_staged: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
+                 duration_seconds: float, drive_db: float | None = None, fade_ending: bool = True,
+                 on_staged: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
     """Write the mastered copy to a new file and return what was done and measured.
 
     ``drive_db`` given means the copy follows an existing level (an edit of a mastered
-    version); otherwise it is searched for. ``on_staged`` receives the durable temporary
-    file before publication, as audio finishing does, so a crash leaves owned outputs.
+    version); otherwise it is searched for. ``fade_ending=False`` keeps a cut-off ending as
+    it was made. ``on_staged`` receives the durable temporary file before publication, as
+    audio finishing does, so a crash leaves owned outputs.
     """
 
     source, destination = Path(source), Path(destination)
@@ -147,12 +160,18 @@ def master_audio(source: Path | str, destination: Path | str, *, channels: int, 
     before = measure(source)
     if before["integratedLufs"] is None or before["integratedLufs"] < SILENT_LUFS:
         raise MasteringError("audio is silent; there is nothing to master")
+    try:
+        ending = measure_ending(source)
+    except (OSError, ValueError, wave.Error) as error:
+        raise MasteringError(f"the ending of {source.name} could not be read: {error}") from error
+    fade = fade_plan(ending, sample_rate) if fade_ending else None
     inherited = drive_db is not None
     if drive_db is None:
+        # Found without the fade: a song is not pushed harder into the limiter because its tail gets quieter.
         drive_db = find_drive(source, channels, sample_rate)
     elif not math.isfinite(drive_db) or not DRIVE_RANGE_DB[0] <= drive_db <= DRIVE_RANGE_DB[1]:
         raise MasteringError("inherited drive is out of range")
-    filters = chain(drive_db, channels, sample_rate)
+    filters = chain(drive_db, channels, sample_rate, fade)
     destination.parent.mkdir(parents=True, exist_ok=True)
     descriptor, name = tempfile.mkstemp(prefix=f".{destination.name}.", suffix=".tmp.wav", dir=destination.parent)
     os.close(descriptor)
@@ -186,4 +205,5 @@ def master_audio(source: Path | str, destination: Path | str, *, channels: int, 
             temporary.unlink(missing_ok=True)
     after = measure(destination)
     return {"version": MASTERING_VERSION, "targetLufs": TARGET_LUFS, "driveDb": drive_db, "driveInherited": inherited,
-            "chain": filters, "ffmpeg": ffmpeg_version(), "source": before, "output": after}
+            "chain": filters, "ffmpeg": ffmpeg_version(), "source": before, "output": after,
+            "ending": {**ending, "fade": fade, "fadeRequested": fade_ending}}
