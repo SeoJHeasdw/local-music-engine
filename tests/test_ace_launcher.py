@@ -24,19 +24,44 @@ def install(monkeypatch, name, **attributes):
     return module
 
 
-@pytest.mark.parametrize(("setting", "parameters", "expected"), [
-    (None, 1_575_458_880, "float32"),  # turbo
-    (None, 4_168_897_088, "bfloat16"),  # XL
-    ("auto", 3_000_000_000, "float32"),
-    ("float32", 4_168_897_088, "float32"),
-    (" BFloat16 ", 1_575_458_880, "bfloat16"),
+GB = 1024**3
+
+
+@pytest.mark.parametrize(("setting", "parameters", "memory", "expected"), [
+    (None, 1_575_458_880, 36 * GB, "float32"),  # turbo
+    (None, 4_168_897_088, 36 * GB, "bfloat16"),  # XL on a 36 GB Mac
+    (None, 4_168_897_088, 63 * GB, "bfloat16"),
+    (None, 4_168_897_088, 64 * GB, "float32"),
+    (None, 4_168_897_088, 96 * GB, "float32"),  # XL on the 96 GB Mac Studio
+    ("auto", 3_000_000_000, 36 * GB, "float32"),
+    ("float32", 4_168_897_088, 36 * GB, "float32"),
+    (" BFloat16 ", 1_575_458_880, 96 * GB, "bfloat16"),
 ])
-def test_mlx_dit_dtype(monkeypatch, setting, parameters, expected):
+def test_mlx_dit_dtype(monkeypatch, setting, parameters, memory, expected):
     if setting is None:
         monkeypatch.delenv("MUSIC_ENGINE_ACE_MLX_DIT_DTYPE", raising=False)
     else:
         monkeypatch.setenv("MUSIC_ENGINE_ACE_MLX_DIT_DTYPE", setting)
-    assert launcher.mlx_dit_dtype(parameters) == expected
+    assert launcher.mlx_dit_dtype(parameters, memory) == expected
+
+
+def test_mlx_dit_dtype_reads_this_machine_when_not_given(monkeypatch):
+    monkeypatch.delenv("MUSIC_ENGINE_ACE_MLX_DIT_DTYPE", raising=False)
+    monkeypatch.setattr(launcher, "machine_memory_bytes", lambda: 36 * GB)
+    assert launcher.mlx_dit_dtype(4_168_897_088) == "bfloat16"
+    monkeypatch.setattr(launcher, "machine_memory_bytes", lambda: 96 * GB)
+    assert launcher.mlx_dit_dtype(4_168_897_088) == "float32"
+
+
+def test_vae_decode_chunk_defaults_to_512_and_respects_a_set_value(monkeypatch):
+    # setenv first so the teardown restores the variable's original absence.
+    monkeypatch.setenv("ACESTEP_MLX_VAE_CHUNK", "unset")
+    monkeypatch.delenv("ACESTEP_MLX_VAE_CHUNK")
+    launcher.bound_mlx_vae_decode_chunk()
+    assert launcher.os.environ["ACESTEP_MLX_VAE_CHUNK"] == "512"
+    monkeypatch.setenv("ACESTEP_MLX_VAE_CHUNK", "1024")
+    launcher.bound_mlx_vae_decode_chunk()
+    assert launcher.os.environ["ACESTEP_MLX_VAE_CHUNK"] == "1024"
 
 
 def test_invalid_mlx_dit_dtype_is_rejected(monkeypatch):

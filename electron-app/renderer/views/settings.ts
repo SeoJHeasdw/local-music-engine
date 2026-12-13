@@ -137,7 +137,7 @@ export function renderSettings(): void {
       { class: "settings" },
       section(
         "음악 엔진",
-        "ACE-Step이 이 Mac 안에서 곡을 만들어요. 곡을 만들 때만 엔진을 켜서 모델을 올리고(약 1분), 다 만들면 바로 꺼서 메모리를 돌려줘요(XL turbo 약 26GB).",
+        "ACE-Step이 이 Mac 안에서 곡을 만들어요. 곡을 만들 때만 엔진을 켜서 모델을 올리고(약 1분), 다 만들면 바로 꺼서 메모리를 돌려줘요(XL turbo 약 32GB).",
         engineCard,
         row("엔진 주소", "곡을 만드는 중에는 바꿀 수 없어요. 이 Mac 안의 주소만 쓸 수 있어요.", engineUrl),
         row("엔진 기록", "엔진이 멈췄을 때 원인을 찾을 수 있어요.", h("button", { type: "button", class: "button ghost small", onClick: () => void api.reveal({ kind: "engine-log" }).catch((error) => toast(errorText(error), { tone: "error" })) }, icon("folder", 14), "Finder에서 보기")),

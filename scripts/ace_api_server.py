@@ -29,10 +29,15 @@ initialisation fails, the server refuses to start instead of falling back to the
 emptied PyTorch decoder.
 
 3. MLX DiT precision. `MUSIC_ENGINE_ACE_MLX_DIT_DTYPE` is `float32`, `bfloat16` or
-`auto` (default). `auto` keeps float32 for decoders up to 3B parameters (turbo: 1.6B,
-unchanged output) and stores the matrix weights of larger decoders (XL: 4.2B, 16.7 GB
-in float32) in bfloat16, which is the precision ACE itself uses for these checkpoints
-on CUDA. Norms, biases and modulation tables stay float32 and activations are float32.
+`auto` (default). `auto` runs the DiT in float32, the precision of the XL checkpoint and
+of ACE's own macOS path, and keeps turbo (1.6B) there everywhere. Only a larger decoder
+(XL: 4.2B, 16.7 GB in float32) on a Mac with less than 64 GB stores its matrix weights in
+bfloat16 (ACE's CUDA precision), so it fits 36 GB; norms, biases and modulation tables stay
+float32 and activations are float32. Measured on a 96 GB M5 Ultra with the same request
+and seed: float32 renders the same song (waveform correlation 0.998-1.000, difference 24-41
+dB below the signal, most of it above 4 kHz), holds 32 GB instead of 25 GB while idle,
+and runs each diffusion step faster (0.33 s against 0.45 s for 150 s of audio), because
+bfloat16 weights are converted for the float32 activations on every step.
 
 4. CFG guidance on MLX. SFT/base checkpoints use APG guidance. ACE's PyTorch path keeps
 a momentum buffer `running = diff + (-0.75) * running`; the pinned MLX port computes
@@ -48,6 +53,13 @@ The same rule applies here; turbo keeps DCW and its output is unchanged.
 6. Idle shutdown. A server a generation run started (`MUSIC_ENGINE_ACE_STOP_WHEN_IDLE=1`,
 see `local_music_engine/ace_runtime.py`) stops itself once nothing holds the machine's
 work lane, so an idle engine holds no model memory. A server started by hand keeps running.
+
+7. MLX VAE decode chunks. ACE sizes the overlap-discard decode window by unified memory
+(512 latent frames up to 36 GB, 2048 above 64 GB). On the 96 GB M5 Ultra the 2048 window
+took 12-16 s for a 150-180 s song and raised the server from 33 GB to 79-82 GB, pushing
+the machine into swap; 512 decoded the same songs in 2.6 s at a 49-65 GB peak, with the
+output unchanged (difference 80 dB below the signal). `ACESTEP_MLX_VAE_CHUNK` therefore
+defaults to 512; a value set in the environment still wins.
 """
 
 from __future__ import annotations
@@ -61,15 +73,28 @@ from pathlib import Path
 # ACE's own default in acestep/models/common/apg_guidance.py (MomentumBuffer).
 APG_MOMENTUM = -0.75
 BFLOAT16_DECODER_PARAMETERS = 3_000_000_000
+FLOAT32_LARGE_DECODER_MEMORY_BYTES = 64 * 1024**3
+MLX_VAE_CHUNK_FRAMES = "512"
 
 
-def mlx_dit_dtype(decoder_parameters: int) -> str:
+def machine_memory_bytes() -> int:
+    return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+
+
+def mlx_dit_dtype(decoder_parameters: int, memory_bytes: int | None = None) -> str:
     requested = os.environ.get("MUSIC_ENGINE_ACE_MLX_DIT_DTYPE", "auto").strip().lower()
     if requested not in {"auto", "float32", "bfloat16"}:
         raise ValueError("MUSIC_ENGINE_ACE_MLX_DIT_DTYPE must be auto, float32 or bfloat16")
     if requested == "auto":
-        return "bfloat16" if decoder_parameters > BFLOAT16_DECODER_PARAMETERS else "float32"
+        if decoder_parameters <= BFLOAT16_DECODER_PARAMETERS:
+            return "float32"
+        memory = machine_memory_bytes() if memory_bytes is None else memory_bytes
+        return "float32" if memory >= FLOAT32_LARGE_DECODER_MEMORY_BYTES else "bfloat16"
     return requested
+
+
+def bound_mlx_vae_decode_chunk() -> None:
+    os.environ.setdefault("ACESTEP_MLX_VAE_CHUNK", MLX_VAE_CHUNK_FRAMES)
 
 
 def convert_decoder_on_load() -> None:
@@ -255,6 +280,7 @@ def main() -> None:
     if os.environ.get(IDLE_ENV) == "1":
         stop_when_idle()
     mlx_dit_dtype(0)  # reject an invalid setting before any model loads
+    bound_mlx_vae_decode_chunk()
     seed_lm_sampler_from_request()
     convert_decoder_on_load()
     release_torch_decoder_after_mlx_init()

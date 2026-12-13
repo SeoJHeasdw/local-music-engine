@@ -5,7 +5,7 @@ import { requireLoopbackUrl } from "./files.ts";
 export const ACE_DEFAULT_MODEL: AceDitModel = "acestep-v15-xl-turbo";
 export const ACE_LM_MODEL = "acestep-5Hz-lm-4B";
 export const ACE_BASE_URL = "http://127.0.0.1:18001";
-// ACE accepts longer songs, but XL's 3-minute repaint already peaked at 37.8 GB on 36 GB.
+// ACE accepts longer songs. A 300 s XL (FP32) song peaks briefly at 67 GB on the 96 GB Mac; longer ones are unmeasured.
 export const ACE_MAX_DURATION = 300;
 
 export function defaultSettings(projectsDir: string): Settings {
