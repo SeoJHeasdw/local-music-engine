@@ -9,7 +9,7 @@ from typing import Any, Iterable
 from .jobs import ACTIVE_STATUSES, RECOVERABLE_KINDS, frozen_batch_payloads
 from .listening import listening_copies, played_versions
 from .loops import current_loop, loop_outcome
-from .engines import ACE_CAPABILITIES, ACE_ENGINE, DEFAULT_ENGINE, MAX_DURATION_SECONDS
+from .engines import ACE_CAPABILITIES, ACE_ENGINE, DEFAULT_ENGINE, MAX_DURATION_SECONDS, MUSIC3_ENGINE, engine_of
 from .lyrics import is_instrumental_lyrics
 from .storage import PROJECT_FILENAME, ProjectStore
 
@@ -176,10 +176,12 @@ def _job_view(project: dict[str, Any], job: dict[str, Any], generation_active: b
         resumed_by = next((item["jobId"] for item in reversed(project["jobs"])
                            if item["parameters"].get("resumeOfJobId") == job["jobId"]), None)
         blocked = None
+        engine = parameters.get("engine", ACE_ENGINE)
         try:
             frozen = frozen_batch_payloads(project, job)
-            # ACE requests carry no engine field; resuming runs on the default engine.
-            if any(item.get("engine", ACE_ENGINE) != DEFAULT_ENGINE for item in frozen):
+            engine = engine_of(frozen[0]) if frozen else engine
+            # A batch resumes on the engine it was made for; Music 3 is not installed.
+            if any(engine_of(item) == MUSIC3_ENGINE for item in frozen):
                 blocked = "Music 3로 만들던 작업은 지금 엔진에서 이어 만들 수 없어요. 가사와 스타일로 새 곡을 만들어 주세요."
         except ValueError as error:
             blocked = str(error)
@@ -195,6 +197,7 @@ def _job_view(project: dict[str, Any], job: dict[str, Any], generation_active: b
                 "canResume": not generation_active and not resumed_by and not blocked
                              and view["status"] in {"interrupted", "failed", "partial", "cancelled"},
                 "resumeBlockedReason": blocked,
+                "engine": engine,
             }
         )
     elif job["kind"] == "repaint-candidate":
@@ -242,6 +245,7 @@ def project_status(store: ProjectStore, project: dict[str, Any]) -> dict[str, An
     export_active = store.export_active()
     return {
         "engine": DEFAULT_ENGINE,
+        # New songs run on Flash; range edits and covers on ACE-Step XL.
         "capabilities": dict(ACE_CAPABILITIES),
         "maxDurationSeconds": MAX_DURATION_SECONDS,
         "projectId": project["projectId"],

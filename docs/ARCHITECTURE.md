@@ -2,13 +2,32 @@
 
 ## 엔진 선택
 
-앱과 CLI의 기본 엔진은 ACE-Step 1.5 XL turbo다. 엔진 이름과 기본 주소·모델은 `engines.py` 한 곳에 있다.
-`ace-step`은 `127.0.0.1:18001`의 `acestep-v15-xl-turbo`(LM `acestep-5Hz-lm-4B`), `minimax-music3`는
-`127.0.0.1:18002`의 `mlx-community/MiniMax-Music3-bf16`이다. 엔진·주소·모델을 적지 않은 요청은 ACE 값을
-쓰고, 서버가 올린 DiT·LM이 요청과 다르면 제출 전에 거부한다. LM이 곡을 계획하는 요청(`thinking`, text2music)은
+새 곡·새 버전·재개의 기본 엔진은 ACE Music V1 Flash, 구간 수정·커버의 엔진은 ACE-Step 1.5 XL turbo다
+(`engines.py`의 `DEFAULT_ENGINE`·`EDIT_ENGINE`). 엔진 이름과 기본 주소·모델은 `engines.py` 한 곳에 있다.
+`ace-music-flash`는 `127.0.0.1:18003`의 `ace-music-v1-flash`, `ace-step`은 `127.0.0.1:18001`의
+`acestep-v15-xl-turbo`(LM `acestep-5Hz-lm-4B`), `minimax-music3`는 `127.0.0.1:18002`의
+`mlx-community/MiniMax-Music3-bf16`이다. 생성에서 엔진을 적지 않으면 Flash, 구간 수정·커버는 언제나 ACE이며 원본의
+모델이 ACE 모델이 아니면(Flash·Music 3 버전) XL로 고친다. 서버가 올린 엔진·모델이 요청과 다르면 제출 전에 거부한다. LM이 곡을 계획하는 요청(`thinking`, text2music)은
 서버가 요청한 LM을 올려 두었거나 LM을 내려 두었다고(`llm_initialized: false`) 밝힐 때만 제출한다. ACE는 Apple
 Silicon에서 cover 뒤 LM을 내리고, 다음 계획 요청 때 요청의 LM을 다시 올리며 못 올리면 그 요청을 실패로 끝낸다.
-`engine` 필드가 없는 저장된 요청은 ACE 요청이다. ACE 서버의 수명·구간 수정은 아래 '현재 구현 범위'에 있다.
+`engine` 필드가 없는 저장된 요청은 ACE 요청이다. 서버의 수명·구간 수정은 아래 '현재 구현 범위'에 있다.
+
+## Flash
+
+요청은 `FlashClient` → 인증된 `127.0.0.1:18003` task API(ACE와 같은 `.runtime/ace-api-key`)로 가고, 서버
+(`scripts/flash_api_server.py`)는 고정 판본 `v0.3.2`의 Python API(`acemusic.pipeline.Pipeline`과 `Session`)로 한 곡씩
+그린다. 모델은 계획을 쓰는 LM과 DiT·디코더 두 프로세스로 올라가고, 서버가 꺼질 때 함께 끝난다.
+
+- text2music만 받는다. 동결한 요청(`flash_payload`)은 ACE와 같은 caption·구간 안내 가사에 `engine`,
+  `inference_steps: 15`, 연주곡이면 `plan_language: "zxx"`를 더하고, ACE 전용 LM·thinking·CFG 설정은 뺀다.
+  서버는 그 밖의 필드를 거부한다.
+- 요청한 BPM·조성·박자·길이는 Flash 계획에 강제로 들어간다. Flash가 다시 쓴 계획의 설명은 결과의
+  `metas.planCaption`에 남고, 조성은 요청과 같은 조이면 요청의 표기(`Eb minor`)로 돌려준다.
+- Flash의 프롬프트(`# Caption … # Lyric …`)가 4096자를 넘으면 Flash가 자르므로, 동결할 때(`require_prompt_fits`)와
+  자동 검사가 길이를 늘려 가사를 다시 계획할 때, 그리고 서버가 다시 확인해 거절한다.
+- 버전 음원은 원시 PCM을 피크 −1 dBFS의 48 kHz 16-bit 스테레오 WAV로 쓴다. 100 ms 이하로 깨진 샘플(NaN·무한대·
+  절댓값 32 초과)은 이어 붙여 `metas.pcmRepairs`에 남기고, 더 길면 그 생성을 실패로 둔다.
+- 부르지 않은 줄 수리는 만든 엔진으로 구간을 다시 만드므로 Flash 곡에서는 쓰지 않는다.
 
 ## Music 3(이름으로 고를 때만)
 
@@ -30,18 +49,19 @@ Music 3는 `--engine minimax-music3`를 명시할 때만 쓴다. 모델과 실�
 
 ```text
 Electron renderer ─ 제한된 preload IPC ─ Electron main ─┬─ music-engine CLI (JSON 한 개 출력)
- (내 곡·새 곡·곡 화면·설정)                             ├─ ACE health 감시(켜고 끄지 않는다)
+ (내 곡·새 곡·곡 화면·설정)                             ├─ Flash·ACE health 감시(켜고 끄지 않는다)
                                                         └─ music-artifact:// 토큰 스트리밍·파형
 music-engine CLI ─ workflow.py ─ ProjectStore + qc.py
                  ├ execution.py (추론·다운로드·QC와 짧은 기록 트랜잭션)
                  ├ jobs.py      (최초 요청 스냅샷·재개 계보·중단 복구)
                  ├ engines.py   (엔진 이름과 기본 주소·모델)
-                 ├ ace_runtime.py (일이 올 때 ACE를 켜고, 차선이 비면 ACE가 스스로 꺼진다)
+                 ├ ace_runtime.py (일이 올 때 Flash나 ACE를 켜고, 차선이 비면 엔진이 스스로 꺼진다)
                  ├ views.py      (status·library: 앱과 에이전트가 읽는 뷰)
                  ├ assistant.py  (피드백 → 수정안: 규칙 또는 loopback LLM)
                  └ drafting.py   (설명 → 제목·스타일·가사 초안)
                         ↓
-               AceStepClient → ACE-Step REST API (loopback) → v0.1.8 native MLX
+               FlashClient   → Flash task API (loopback :18003) → ACE Music V1 Flash v0.3.2 native MLX
+               AceStepClient → ACE-Step REST API (loopback :18001) → v0.1.8 native MLX (구간 수정·커버)
 
 music-engine serve ─ service/ (127.0.0.1:47833, arkAgent 엔진 계약 v0, 러너 스레드 하나)
 ```
@@ -59,16 +79,18 @@ token URL로만 전달되고 Range 요청을 스트림으로 응답한다.
 적용하지 않으며, 비동기 준비 후 다른 곡이 열렸으면 새 생성과 내보내기를 시작하지 않는다.
 초안은 필드별 직접 수정 이력을 확인해 도우미를 기다리며 쓴 내용을 보존한다.
 
-ACE는 일이 있을 때만 켜져 있다(`ace_runtime.py`). 생성·커버·구간 수정·재개와 `draft --engine ace-step`은
-CLI의 `ManagedAceClient`로 ACE를 부른다. 첫 요청 때 주소에 응답하는 서버가 없으면 `scripts/start_ace_api.sh`를
-새 세션으로 띄우고(`MUSIC_ENGINE_ACE_STOP_WHEN_IDLE=1`, 기록은 `.runtime/logs/ace-server.log`) 모델이 올라올 때까지
-기다린다. 이렇게 켠 서버가 요청한 LM을 올리지 못했으면 기록의 LM 줄을 붙여 바로 실패한다. 이 요청은 생성
+엔진은 일이 있을 때만 켜져 있다(`ace_runtime.py`). 생성·재개는 CLI의 `ManagedFlashClient`로 Flash를, 구간 수정·
+커버와 `draft --engine ace-step`(그리고 ACE로 만든 묶음의 재개)은 `ManagedAceClient`로 ACE를 부른다. 첫 요청 때
+주소에 응답하는 서버가 없으면 `scripts/start_flash_api.sh`나 `scripts/start_ace_api.sh`를 새 세션으로
+띄우고(`MUSIC_ENGINE_ACE_STOP_WHEN_IDLE=1`, 기록은 `.runtime/logs/flash-server.log`·`ace-server.log`) 모델이 올라올
+때까지 기다린다. 이렇게 켠 ACE 서버가 요청한 LM을 올리지 못했으면 기록의 LM 줄을 붙여 바로 실패한다. 이 요청은 생성
 차선을 쥔 채 일어난다. 그 서버의 런처는 1초마다 차선을 보고, 두 번 연속 비어 있으면
 `ace-start.lock`을 잡고 다시 확인한 뒤 SIGTERM으로 스스로 끈다(모델을 올리는 중이면 20초 뒤 강제 종료). 시작도
 같은 잠금 안에서 하므로 꺼지는 서버를 다시 쓰거나 서버 둘을 동시에 올리지 않는다. 생성이 강제 종료돼도 차선이
 풀리므로 서버가 남지 않는다. 손으로 켠 서버(그 환경 변수가 없는 서버)는 그대로 쓰고 끄지 않는다.
 
-앱은 ACE를 켜거나 끄지 않고 health만 본다(쉬는 중·켜는 중·켜짐·확인 필요·설치 필요). 생성 버튼은 엔진이 쉬는
+앱은 엔진을 켜거나 끄지 않고 두 주소(설정의 엔진 주소·구간 수정 엔진 주소)의 health만 본다(쉬는 중·켜는 중·
+켜짐·확인 필요·설치 필요). 응답하는 쪽의 엔진 이름과 모델을 보여 준다. 생성 버튼은 엔진이 쉬는
 중에도 누를 수 있고, 첫 요청이 모델을 기다리는 동안 작업 막대는 "음악 엔진을 켜는 중"이다. 앱 종료(⌘Q, SIGINT,
 SIGTERM) 때 CLI가 취소 상태를 저장할 시간을 준다. 생성 작업은 앱에서
 한 번에 하나이며 시작 요청도 직렬화한다. 평가와 메모는 생성 중에도 즉시 `project.json`에
@@ -80,7 +102,8 @@ SIGTERM) 때 CLI가 취소 상태를 저장할 시간을 준다. 생성 작업�
 방금 끝난 생성의 서버가 꺼지기를 10초까지 기다리고 그래도 떠 있으면(손으로 켠 서버) 부르지 않는다.
 
 관리 서버는 비공개 인증 키를 `.runtime/ace-api-key`에 원자적으로 게시한다(권한 0600).
-CLI·Electron main·서버가 같은 키를 읽고 renderer에는 전달하지 않는다. upstream ASGI 앱을
+CLI·Electron main·두 엔진 서버가 같은 키를 읽고 renderer에는 전달하지 않는다. Flash 서버는 같은 인증과 Origin
+거부를 직접 하고 `/health`, `/release_task`, `/query_result`, `/v1/audio`만 제공한다. upstream ASGI 앱을
 `MusicApiGuard`로 감싸 인증된 `/health`, `/release_task`, `/query_result`, `/v1/create_sample`,
 `/v1/audio`만 제공한다. 브라우저 Origin 요청과 나머지 API는 upstream 처리 전에 거부한다.
 ACE의 설치된 checkout은 수정하지 않으며 기존 외부 서버는 해당 서버의 정책을 유지한다.
@@ -148,9 +171,9 @@ Host가 `127.0.0.1`·`localhost`가 아니거나 Origin이 같은 출처가 아�
 1. 서비스가 실행 중인 작업이 있으면 `currentJob`이 그 ID다.
 2. 기록 없이 생성 차선을 쥔 쪽이 있으면 `busyBy: "lane:generation.lock"`이다. CLI나 앱(CLI를 띄운다)의
    생성·구간 수정·커버·재개다.
-3. 일이 없는데 기본 주소(`127.0.0.1:18001`, `:18002`)에 음악 모델 서버가 떠 있으면 `busyBy: "ace-step:18001"`처럼
-   적고 `resident: true`다. 작업이 없어도 그 서버는 모델 메모리(ACE XL turbo 약 32GB)를 쥐고 있다. 일이 시작되면
-   `resident`는 거짓으로 돌아간다. 생성이 켠 ACE는 차선이 비면 스스로 꺼지므로 이 상태는 손으로 켠 서버이거나,
+3. 일이 없는데 기본 주소(`127.0.0.1:18003`, `:18001`, `:18002`)에 음악 모델 서버가 떠 있으면 `busyBy: "ace-step:18001"`처럼
+   적고 `resident: true`다. 작업이 없어도 그 서버는 모델 메모리(Flash 약 11GB, ACE XL turbo 약 32GB)를 쥐고 있다. 일이
+   시작되면 `resident`는 거짓으로 돌아간다. 생성이 켠 엔진은 차선이 비면 스스로 꺼지므로 이 상태는 손으로 켠 서버이거나,
    생성이 끝나고 꺼지기까지의 1–3초뿐이다. 계약의 "일이 없으면 모델을 쥐지 않는다"를 어기는 상태라 숨기지 않고
    알린다. 다른 주소에 손으로 띄운 서버는 보지 못한다. 생성이 켠 서버는 주소와 관계없이 그동안 차선을 쥐므로 2번으로 보인다.
 

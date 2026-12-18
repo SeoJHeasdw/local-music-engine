@@ -189,6 +189,10 @@ button.crumb:hover { background: var(--raised); color: var(--text); }
   border: 1px solid var(--accent-edge); border-radius: var(--r-full); background: var(--accent-wash); color: var(--text-2); font-size: var(--fs-xs);
 }
 .topbar-task > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topbar-end { display: flex; flex: none; align-items: center; gap: var(--s3); min-width: 0; }
+/* The Flash license credit: secondary-text size or larger, contrasting, always visible. */
+.credit-link { flex: none; padding: 3px 6px; border-radius: var(--r-sm); color: var(--text-2); font-size: var(--fs-sm); text-decoration: none; }
+.credit-link:hover { background: var(--raised); color: var(--text); text-decoration: underline; }
 
 .views { min-height: 0; overflow: auto; container: views / inline-size; }
 .view { min-height: 100%; }

@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .local_http import open_local
-from .engines import ACE_ENGINE, DEFAULT_ENGINE, ENGINES, MUSIC3_ENGINE
+from .engines import DEFAULT_ENGINE, ENGINES, MUSIC3_ENGINE
 
 STRENGTH_NAMES = ("light", "medium", "strong")
 ACTIONS = ("repaint", "regenerate")
@@ -318,7 +318,7 @@ def rule_plan(request: PlanRequest, *, note: str | None = None) -> dict[str, Any
     notes: list[str] = [note] if note else []
     if matched and is_prose(request.caption) and any(rule.remove for rule in matched):
         notes.append("스타일이 문장으로 되어 있어 새 태그만 덧붙였어요. 맞지 않는 표현은 아래에서 직접 지워 주세요.")
-    if edit_range is None and request.engine == ACE_ENGINE:
+    if edit_range is None and request.engine != MUSIC3_ENGINE:
         edges = {rule.edge for rule in matched if rule.edge}
         if len(edges) == 1 and all(rule.local for rule in matched):
             edit_range = _edge_range(edges.pop(), request.duration_seconds)

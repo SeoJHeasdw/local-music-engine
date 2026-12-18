@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from . import assistant
-from .ace_runtime import managed_client_factory
+from .ace_runtime import managed_client_factory, managed_flash_factory
 from .drafting import draft_song
 from .auto_quality import quality_policy
 from .jobs import frozen_batch_payloads, recover_project, resume_source
@@ -40,8 +40,8 @@ from .workflow import (
     select_candidate,
     undo_selection,
 )
-from .engines import (ACE_BASE_URL, ACE_CAPABILITIES, ACE_DIT_MODEL, ACE_ENGINE, DEFAULT_ENGINE, ENGINES, MAX_DURATION_SECONDS,
-                      MUSIC3_ENGINE)
+from .engines import (ACE_BASE_URL, ACE_CAPABILITIES, ACE_DIT_MODEL, ACE_ENGINE, DEFAULT_ENGINE, EDIT_ENGINE, ENGINES,
+                      FLASH_CAPABILITIES, FLASH_ENGINE, FLASH_MODEL, MAX_DURATION_SECONDS, MUSIC3_ENGINE, edit_model, engine_of)
 
 
 def _print(value: Any) -> None:
@@ -123,7 +123,10 @@ def _llm_config(args: argparse.Namespace) -> assistant.LlmConfig | None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="music-engine")
+    parser = argparse.ArgumentParser(
+        prog="music-engine",
+        description="Local music production: songs are made with ACE Music V1 Flash, range edits with ACE-Step 1.5 XL turbo.",
+        epilog="Music model: ACE Music, https://acemusic.ai")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     song_plan = subparsers.add_parser("song-plan", help="preview advisory section and lyric phrasing plans without inference")
@@ -145,23 +148,24 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--purpose", choices=["bgm"], help="bgm: an instrumental that also gets a seamless loop")
     rules = subparsers.add_parser("production-rules", help="list selectable production presets and guidance")
     rules.add_argument("--engine", choices=ENGINES, default=DEFAULT_ENGINE)
-    subparsers.add_parser("capabilities", help="show the default engine's supported operations")
+    subparsers.add_parser("capabilities", help="show the engines' supported operations")
 
     generate = subparsers.add_parser("generate", help="make a new version (or --versions N)")
     generate.add_argument("path", type=Path)
     generate.add_argument("--engine", choices=ENGINES, default=DEFAULT_ENGINE)
     _add_seed_args(generate)
     generate.add_argument("--base-url", help="engine server address; defaults to the chosen engine's loopback port")
-    generate.add_argument("--model", help=f"defaults to {ACE_DIT_MODEL} for ACE")
+    generate.add_argument("--model", help=f"defaults to {FLASH_MODEL} for Flash and {ACE_DIT_MODEL} for ACE")
     generate.add_argument("--lm-model", default=DEFAULT_LM_MODEL)
     generate.add_argument("--lm-temperature", type=float, default=DEFAULT_LM_TEMPERATURE,
-                          help="ACE planner sampling temperature; unused by Music 3")
+                          help="ACE planner sampling temperature; unused by Flash and Music 3")
     generate.add_argument("--quality", choices=["auto", "audio", "off"], default="auto",
                           help="automatic checks and bounded regeneration; audio skips local lyric STT")
     generate.add_argument("--quality-attempts", type=int, choices=range(1, 5), default=4,
                           help="maximum total generation attempts per requested version, including the first")
     generate.add_argument("--repair-attempts", type=int, choices=range(0, 4), default=0,
-                          help="repaint a stretch whose written lines were not sung, up to this many times (off by default)")
+                          help="repaint a stretch whose written lines were not sung, up to this many times "
+                               "(off by default; ACE only)")
     generate.add_argument("--style", help="revise the project style prompt first")
     generate.add_argument("--lyrics", help="revise the project lyrics first")
     generate.add_argument("--bpm", type=int, help="revise bpm first; 0 clears it")
@@ -172,7 +176,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     resume = subparsers.add_parser("resume", help="explicitly resume the latest candidate batch")
     resume.add_argument("path", type=Path)
-    resume.add_argument("--engine", choices=ENGINES, default=DEFAULT_ENGINE)
+    resume.add_argument("--engine", choices=ENGINES, help="confirm the engine; a batch resumes on the engine it was made for")
     resume.add_argument("--job-id", help="resume this batch instead of the latest one")
     resume.add_argument("--base-url")
     resume.add_argument("--poll-seconds", type=float, default=1.0)
@@ -223,7 +227,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     repaint = subparsers.add_parser("repaint", help="create a non-destructive repaint candidate")
     repaint.add_argument("path", type=Path)
-    repaint.add_argument("--engine", choices=ENGINES, default=DEFAULT_ENGINE)
+    repaint.add_argument("--engine", choices=ENGINES, default=EDIT_ENGINE, help="range edits run on ACE-Step")
     repaint.add_argument("--start", type=float, required=True)
     repaint.add_argument("--end", type=float, required=True)
     repaint.add_argument("--seed", type=int, required=True)
@@ -236,7 +240,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     repaint.add_argument("--feedback-json", type=_parse_feedback)
     repaint.add_argument("--candidate-id")
-    repaint.add_argument("--model", help="DiT for this repaint; defaults to the parent version's model")
+    repaint.add_argument("--model", help="DiT for this repaint; defaults to the parent version's ACE model, else XL")
     repaint.add_argument("--base-url", default=ACE_BASE_URL)
     repaint.add_argument("--poll-seconds", type=float, default=1.0)
     repaint.add_argument("--timeout-seconds", type=float, default=1800.0)
@@ -245,7 +249,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     cover = subparsers.add_parser("cover", help="create new versions based on a verified candidate audio")
     cover.add_argument("path", type=Path)
-    cover.add_argument("--engine", choices=ENGINES, default=DEFAULT_ENGINE)
+    cover.add_argument("--engine", choices=ENGINES, default=EDIT_ENGINE, help="covers run on ACE-Step")
     cover.add_argument("--candidate-id", required=True)
     _add_seed_args(cover)
     cover.add_argument("--strength", type=float, default=0.7)
@@ -383,21 +387,31 @@ def _source_models(path: Path, candidate_id: str | None) -> tuple[str, str]:
         candidate = ProjectStore.find_by_id(project, "candidates", "candidateId",
                                             candidate_id or project.get("selectedCandidateId"))
         original = ProjectStore.find_by_id(project, "requests", "requestId", candidate["requestId"])["parameters"]
-        return original.get("model", ACE_DIT_MODEL), original.get("lm_model_path", DEFAULT_LM_MODEL)
+        return edit_model(original), original.get("lm_model_path", DEFAULT_LM_MODEL)
     except (KeyError, ValueError, TypeError, OSError):
         # The run itself reports what is wrong with the project or version.
         return ACE_DIT_MODEL, DEFAULT_LM_MODEL
 
 
-def _batch_models(path: Path, job_id: str | None) -> tuple[str, str]:
-    """DiT and LM a batch froze; resuming it starts ACE with them."""
+def _batch_models(path: Path, job_id: str | None) -> tuple[str, str, str]:
+    """Engine, DiT and LM a batch froze; resuming it starts that engine with them."""
 
     try:
         project = ProjectStore(path).load()
         payload = frozen_batch_payloads(project, resume_source(project, job_id))[0]
-        return payload.get("model", ACE_DIT_MODEL), payload.get("lm_model_path", DEFAULT_LM_MODEL)
+        return engine_of(payload), payload.get("model", ACE_DIT_MODEL), payload.get("lm_model_path", DEFAULT_LM_MODEL)
     except (KeyError, ValueError, TypeError, IndexError, OSError):
-        return ACE_DIT_MODEL, DEFAULT_LM_MODEL
+        return DEFAULT_ENGINE, FLASH_MODEL, DEFAULT_LM_MODEL
+
+
+def _managed_factory(engine: str, model: str | None, lm_model: str) -> Any:
+    """A client that brings the run's engine up; Music 3 is started by hand."""
+
+    if engine == FLASH_ENGINE:
+        return managed_flash_factory()
+    if engine == ACE_ENGINE:
+        return managed_client_factory(model=model or ACE_DIT_MODEL, lm_model=lm_model)
+    return None
 
 
 def run(args: argparse.Namespace) -> Any:
@@ -435,7 +449,8 @@ def run(args: argparse.Namespace) -> Any:
     if args.command == "production-rules":
         return production_catalog(engine=args.engine)
     if args.command == "capabilities":
-        return {"engine": ACE_ENGINE, "model": ACE_DIT_MODEL, "capabilities": dict(ACE_CAPABILITIES),
+        return {"engine": DEFAULT_ENGINE, "model": FLASH_MODEL, "capabilities": dict(FLASH_CAPABILITIES),
+                "editEngine": {"engine": EDIT_ENGINE, "model": ACE_DIT_MODEL, "capabilities": dict(ACE_CAPABILITIES)},
                 "maxDurationSeconds": MAX_DURATION_SECONDS}
     if args.command == "init":
         lyrics = _text_arg(args.lyrics, args.lyrics_file)
@@ -457,6 +472,8 @@ def run(args: argparse.Namespace) -> Any:
         project = store.load()
         return {"projectId": project["projectId"], "path": str(store.root)}
     if args.command == "generate":
+        if args.engine != ACE_ENGINE and args.repair_attempts:
+            raise ValueError("repairing unsung lines repaints with the generation's engine; only ACE (--engine ace-step) has repaint")
         return generate_candidates(
             args.path,
             seeds=_seeds(args),
@@ -473,8 +490,7 @@ def run(args: argparse.Namespace) -> Any:
             timeout_seconds=args.timeout_seconds,
             quality=quality_policy(args.quality, max_attempts=args.quality_attempts, repair_attempts=args.repair_attempts),
             engine=args.engine,
-            client_factory=managed_client_factory(model=args.model or ACE_DIT_MODEL, lm_model=args.lm_model)
-            if args.engine == ACE_ENGINE else None,
+            client_factory=_managed_factory(args.engine, args.model, args.lm_model),
         )
     if args.command == "cover":
         model, lm_model = _source_models(args.path, args.candidate_id)
@@ -485,7 +501,7 @@ def run(args: argparse.Namespace) -> Any:
                                 quality=quality_policy(args.quality, max_attempts=1), engine=args.engine,
                                 client_factory=managed_client_factory(model=args.model or model, lm_model=lm_model))
     if args.command == "resume":
-        model, lm_model = _batch_models(args.path, args.job_id)
+        engine, model, lm_model = _batch_models(args.path, args.job_id)
         return resume_latest_batch(
             args.path,
             job_id=args.job_id,
@@ -493,7 +509,7 @@ def run(args: argparse.Namespace) -> Any:
             poll_seconds=args.poll_seconds,
             timeout_seconds=args.timeout_seconds,
             engine=args.engine,
-            client_factory=managed_client_factory(model=model, lm_model=lm_model) if args.engine == ACE_ENGINE else None,
+            client_factory=_managed_factory(engine, model, lm_model),
         )
     if args.command == "recover":
         return recover_project(args.path)

@@ -1,17 +1,20 @@
 import path from "node:path";
-import { ACE_DIT_MODELS, type AceDitModel, type AssistantKind, type Settings, type Strength } from "../shared.ts";
+import type { AssistantKind, Settings, Strength } from "../shared.ts";
 import { requireLoopbackUrl } from "./files.ts";
 
-export const ACE_DEFAULT_MODEL: AceDitModel = "acestep-v15-xl-turbo";
+// New songs and versions run on Flash; range edits on ACE-Step XL turbo (docs/DECISIONS.md).
+export const FLASH_MODEL = "ace-music-v1-flash";
+export const FLASH_BASE_URL = "http://127.0.0.1:18003";
+export const ACE_EDIT_MODEL = "acestep-v15-xl-turbo";
 export const ACE_LM_MODEL = "acestep-5Hz-lm-4B";
 export const ACE_BASE_URL = "http://127.0.0.1:18001";
-// ACE accepts longer songs. A 300 s XL (FP32) song peaks briefly at 67 GB on the 96 GB Mac; longer ones are unmeasured.
-export const ACE_MAX_DURATION = 300;
+// Flash accepts 10 minutes and ACE longer songs; the app offers what it has measured on the 96 GB Mac.
+export const MAX_DURATION = 300;
 
 export function defaultSettings(projectsDir: string): Settings {
   return {
-    schemaVersion: 3, engine: "ace-step", projectsDir,
-    engineBaseUrl: ACE_BASE_URL, musicModel: ACE_DEFAULT_MODEL,
+    schemaVersion: 4, engine: "ace-music-flash", projectsDir,
+    engineBaseUrl: FLASH_BASE_URL, editBaseUrl: ACE_BASE_URL,
     defaultVersions: 1, defaultDurationSeconds: 60, feedbackStrength: "medium",
     assistant: { kind: "rules", baseUrl: "http://127.0.0.1:11434", model: "" }, lastExportDir: null,
   };
@@ -22,14 +25,17 @@ const clamp = (value: unknown, min: number, max: number, fallback: number) => {
   return Number.isFinite(number) ? Math.min(max, Math.max(min, Math.round(number))) : fallback;
 };
 
-const aceModel = (value: unknown): AceDitModel | null =>
-  (ACE_DIT_MODELS as readonly string[]).includes(value as string) ? value as AceDitModel : null;
+export function isCurrentSettings(raw: Record<string, unknown>): boolean {
+  return raw.schemaVersion === 4 && raw.engine === "ace-music-flash";
+}
 
-// Version 1 ran ACE (aceBaseUrl/ditModel), version 2 ran Music 3 on another port. Upgrade
-// only the app's preferences; project files and existing audio never pass through this path.
+// Version 1 ran ACE (aceBaseUrl/ditModel), version 2 Music 3 on another port, version 3 ACE
+// (engineBaseUrl) with a DiT picker. An ACE address carries over to range edits; new songs
+// start on Flash's address. Project files and existing audio never pass through this path.
 export function normalizeSettings(raw: Record<string, unknown>, base: Settings): Settings {
-  const current = raw.schemaVersion === 3 && raw.engine === "ace-step";
-  const fromAce = !current && raw.schemaVersion !== 2 && raw.engine !== "minimax-music3";
+  const current = isCurrentSettings(raw);
+  const fromAceV3 = !current && raw.schemaVersion === 3 && raw.engine === "ace-step";
+  const fromAceV1 = !current && !fromAceV3 && raw.schemaVersion !== 2 && raw.engine !== "minimax-music3";
   const assistantRaw = raw.assistant && typeof raw.assistant === "object" && !Array.isArray(raw.assistant)
     ? raw.assistant as Record<string, unknown> : {};
   const kind = (["rules", "ollama", "openai"] as const).includes(assistantRaw.kind as AssistantKind)
@@ -39,16 +45,14 @@ export function normalizeSettings(raw: Record<string, unknown>, base: Settings):
     ? strengthValue as Strength : base.feedbackStrength;
   const projectsDir = typeof raw.projectsDir === "string" && path.isAbsolute(raw.projectsDir)
     ? path.normalize(raw.projectsDir) : base.projectsDir;
-  // A Music 3 address points at that server's port; an ACE address carries over.
-  const url = current ? raw.engineBaseUrl : fromAce ? raw.aceBaseUrl : undefined;
+  const songUrl = current ? raw.engineBaseUrl : undefined;
+  const editUrl = current ? raw.editBaseUrl : fromAceV3 ? raw.engineBaseUrl : fromAceV1 ? raw.aceBaseUrl : undefined;
   return {
-    schemaVersion: 3, engine: "ace-step", projectsDir,
-    engineBaseUrl: url === undefined ? (current ? base.engineBaseUrl : ACE_BASE_URL) : requireLoopbackUrl(url, "음악 엔진"),
-    // Only the listed checkpoints: another name could load a DiT this build never checked.
-    // Upgrades start on XL, the version chosen by listening, whatever ran before.
-    musicModel: current ? aceModel(raw.musicModel) ?? base.musicModel : ACE_DEFAULT_MODEL,
+    schemaVersion: 4, engine: "ace-music-flash", projectsDir,
+    engineBaseUrl: songUrl === undefined ? (current ? base.engineBaseUrl : FLASH_BASE_URL) : requireLoopbackUrl(songUrl, "음악 엔진"),
+    editBaseUrl: editUrl === undefined ? (current ? base.editBaseUrl : ACE_BASE_URL) : requireLoopbackUrl(editUrl, "구간 수정 엔진"),
     defaultVersions: clamp(raw.defaultVersions, 1, 4, base.defaultVersions),
-    defaultDurationSeconds: clamp(raw.defaultDurationSeconds, 10, ACE_MAX_DURATION, base.defaultDurationSeconds),
+    defaultDurationSeconds: clamp(raw.defaultDurationSeconds, 10, MAX_DURATION, base.defaultDurationSeconds),
     feedbackStrength: strength,
     assistant: {
       kind,

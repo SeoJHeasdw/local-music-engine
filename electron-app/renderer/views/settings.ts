@@ -1,6 +1,7 @@
-import { ACE_DIT_MODELS, type AceDitModel, type AssistantKind, type Settings } from "../../shared.ts";
+import { type AssistantKind, type Settings } from "../../shared.ts";
 import { api, refreshSongs } from "../actions.ts";
 import { byId, h, icon, mount } from "../dom.ts";
+import { creditLink } from "./sidebar.ts";
 import { elapsed, lengthLabel, modelLabel } from "../format.ts";
 import { get, set } from "../store.ts";
 import { errorText, toast, withBusy } from "../ui.ts";
@@ -84,7 +85,8 @@ export function renderSettings(): void {
     ),
   );
 
-  const engineUrl = h("input", { class: "input mono-input", value: settings.engineBaseUrl, onChange: (event: Event) => void save({ engineBaseUrl: (event.target as HTMLInputElement).value }) });
+  const urlInput = (key: "engineBaseUrl" | "editBaseUrl") =>
+    h("input", { class: "input mono-input", value: settings[key], onChange: (event: Event) => void save({ [key]: (event.target as HTMLInputElement).value }) });
 
   // ---- assistant ----
   const kinds: Array<{ kind: AssistantKind; title: string; body: string }> = [
@@ -137,9 +139,10 @@ export function renderSettings(): void {
       { class: "settings" },
       section(
         "음악 엔진",
-        "ACE-Step이 이 Mac 안에서 곡을 만들어요. 곡을 만들 때만 엔진을 켜서 모델을 올리고(약 1분), 다 만들면 바로 꺼서 메모리를 돌려줘요(XL turbo 약 32GB).",
+        "ACE Music Flash가 이 Mac 안에서 새 곡과 새 버전을 만들고, 구간 다시 만들기는 ACE-Step XL turbo가 해요. 일이 있을 때만 그 엔진을 켜고, 끝나면 바로 꺼서 메모리를 돌려줘요.",
         engineCard,
-        row("엔진 주소", "곡을 만드는 중에는 바꿀 수 없어요. 이 Mac 안의 주소만 쓸 수 있어요.", engineUrl),
+        row("엔진 주소", "곡을 만드는 중에는 바꿀 수 없어요. 이 Mac 안의 주소만 쓸 수 있어요.", urlInput("engineBaseUrl")),
+        row("구간 수정 엔진 주소", null, urlInput("editBaseUrl")),
         row("엔진 기록", "엔진이 멈췄을 때 원인을 찾을 수 있어요.", h("button", { type: "button", class: "button ghost small", onClick: () => void api.reveal({ kind: "engine-log" }).catch((error) => toast(errorText(error), { tone: "error" })) }, icon("folder", 14), "Finder에서 보기")),
       ),
       section(
@@ -182,17 +185,10 @@ export function renderSettings(): void {
 
       ),
       section(
-        "생성 방식",
-        "새 곡, 새 버전, 구간 다시 만들기를 ACE-Step으로 만들어요. 멜로디와 구성은 4B 작곡 모델이 계획하고, 고른 음악 모델이 소리로 그려요.",
-        row("음악 모델", "바꾸면 엔진을 껐다 켜야 적용돼요. 이미 만든 버전은 그대로 남아요.",
-          segmented<AceDitModel>([...ACE_DIT_MODELS], settings.musicModel, (value) => modelLabel(value),
-            (value) => void save({ musicModel: value }, "음악 모델을 바꿨어요. 엔진을 껐다 켜면 적용돼요."),
-            (value) => value === "acestep-v15-xl-turbo" ? "더 큰 모델로 그려요. 직접 들어 본 비교에서 끊김이 적고 완성도가 높았어요." : "조금 더 빠르고 메모리를 덜 써요.")),
-      ),
-      section(
         "정보",
         "",
         row("앱 버전", null, h("span", { class: "mono" }, state.info.version)),
+        row("음악 모델", "새 곡은 ACE Music V1 Flash, 구간 수정은 ACE-Step 1.5 XL turbo로 만들어요.", creditLink()),
         row("엔진 코드", null, h("span", { class: "path mono" }, state.info.engineRoot.replace(/^\/Users\/[^/]+/, "~"))),
         row("앱 데이터", "설정과 엔진 기록이 있어요.", h("span", { class: "path mono" }, state.info.dataDir.replace(/^\/Users\/[^/]+/, "~"))),
       ),

@@ -154,21 +154,26 @@ def test_cli_generation_commands_start_ace_with_the_models_they_need(tmp_path: P
     def capture(name: str):
         def call(*_args: Any, client_factory=None, **_kwargs: Any) -> dict[str, Any]:
             client = client_factory(URL)
-            seen[name] = (type(client).__name__, client._engine_models)
+            seen[name] = (type(client).__name__, getattr(client, "_engine_models", None))
             return {}
         return call
 
     for name in ("generate_candidates", "repaint_candidate", "cover_candidates", "resume_latest_batch"):
         monkeypatch.setattr(cli, name, capture(name))
     song = str(_song(tmp_path))
-    cli.run(cli.build_parser().parse_args(["generate", song, "--seeds", "1", "--model", "acestep-v15-turbo"]))
+    cli.run(cli.build_parser().parse_args(["generate", song, "--seeds", "1", "--engine", "ace-step", "--model", "acestep-v15-turbo"]))
     cli.run(cli.build_parser().parse_args(["repaint", song, "--start", "1", "--end", "2", "--seed", "3"]))
     cli.run(cli.build_parser().parse_args(["cover", song, "--candidate-id", "candidate_x", "--seeds", "4"]))
     cli.run(cli.build_parser().parse_args(["resume", song]))
     assert seen["generate_candidates"] == ("ManagedAceClient", ("acestep-v15-turbo", DEFAULT_LM_MODEL))
+    # Edits run on ACE whatever made the version.
     # A version or batch the project cannot name falls back to the defaults; the run reports why.
-    for name in ("repaint_candidate", "cover_candidates", "resume_latest_batch"):
+    for name in ("repaint_candidate", "cover_candidates"):
         assert seen[name] == ("ManagedAceClient", (ACE_DIT_MODEL, DEFAULT_LM_MODEL))
+    # A batch the project cannot name resumes on the default engine, Flash.
+    assert seen["resume_latest_batch"] == ("ManagedFlashClient", None)
+    cli.run(cli.build_parser().parse_args(["generate", song, "--seeds", "1"]))
+    assert seen["generate_candidates"] == ("ManagedFlashClient", None)
 
 
 def test_cli_makes_one_version_unless_more_are_asked_for(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

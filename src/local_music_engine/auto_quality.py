@@ -14,6 +14,8 @@ from typing import Any, Callable
 from .ace_adapter import stops_submissions
 from .audio_quality import AudioFinishPolicy, analyze_audio_quality, finish_audio
 from .execution import execute_candidate
+from .flash import (ENGINE as FLASH_ENGINE, MAX_PROMPT_CHARACTERS as FLASH_PROMPT_CHARACTERS, prompt_characters,
+                    require_prompt_fits)
 from .jobs import ACTIVE_STATUSES, batch_lineage, cleanup_export_outputs, validate_seed
 from .listening import ensure_listening_copy
 from .loops import ensure_loop_copy, version_purpose
@@ -115,8 +117,12 @@ def prepare_payload(payload: dict[str, Any]) -> dict[str, Any]:
     instrumental = is_instrumental_lyrics(normalized)
     caption = _own_style(payload)
     loop_or_cut = bool(re.search(r"\b(loop|loopable|seamless|hard cut|abrupt ending)\b|반복용|루프|갑자기.*끝", caption, re.I))
-    if not instrumental and not loop_or_cut and len(normalized) <= 4084 and not re.search(r"\[(outro|ending|end)\b", normalized, re.I):
-        normalized = normalized.rstrip() + "\n\n[Outro]"
+    tagged = normalized.rstrip() + "\n\n[Outro]"
+    # Flash cuts its prompt (caption and lyrics) at 4096 characters; the tag must not push words out.
+    room = (prompt_characters(payload["prompt"], tagged) <= FLASH_PROMPT_CHARACTERS if payload.get("engine") == FLASH_ENGINE
+            else len(normalized) <= 4084)
+    if not instrumental and not loop_or_cut and room and not re.search(r"\[(outro|ending|end)\b", normalized, re.I):
+        normalized = tagged
         changes.append("outro_structure_tag_added")
     # No invented BPM/key, no aggressive EQ/mix instruction, and no silent lyric rewrite.
     prepared["lyrics"] = normalized
@@ -150,6 +156,9 @@ def prepare_payload(payload: dict[str, Any]) -> dict[str, Any]:
     if prepared.get("engine") == "minimax-music3":
         from .music3 import translate_payload
         prepared = translate_payload(prepared)
+    if prepared.get("engine") == FLASH_ENGINE:
+        # A longer song re-plans its lyrics; Flash must still read every word.
+        require_prompt_fits(prepared["prompt"], prepared["lyrics"])
     return prepared
 
 
@@ -822,7 +831,8 @@ def run_quality_batch(store: ProjectStore, *, batch_id: str, client: Any, poll_s
         """
         nonlocal stop_submissions
         seeds = (batch["parameters"].get("repairSeeds") or [[]] * len(plan))[slot][:policy.get("repairAttempts") or 0]
-        if not seeds or payload.get("engine") == "minimax-music3" or payload.get("task_type") != "text2music":
+        # Repairs repaint with the generation's own engine: only ACE has repaint.
+        if not seeds or payload.get("engine") in ("minimax-music3", FLASH_ENGINE) or payload.get("task_type") != "text2music":
             return source_id, report
         _, source_artifact, _ = _candidate(store, source_id)
         target = repair_target(report, duration_seconds=source_artifact["audio"]["durationSeconds"])

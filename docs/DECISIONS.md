@@ -1,6 +1,6 @@
 # 모델·라이선스 결정
 
-최신 확인일: 2026-10-19. 코드 저장소의 라이선스와 가중치·데이터·생성 결과물의 조건은 같은 것으로 취급하지
+최신 확인일: 2026-12-19. 코드 저장소의 라이선스와 가중치·데이터·생성 결과물의 조건은 같은 것으로 취급하지
 않는다. 가중치와 생성 음원은 Git이나 코드 배포물에 넣지 않는다. 사용자가 넣는 가사와 참조 오디오의 권리는
 사용자가 확인한다.
 
@@ -8,7 +8,13 @@
 
 | 결정 | 근거 |
 | --- | --- |
-| 앱과 CLI의 기본 엔진은 ACE-Step 1.5 XL turbo + 4B 5Hz LM, native MLX (앱 2026-10-06, CLI 2026-10-13) | 사용자 블라인드 청취에서 3분 곡의 끊김이 적고 완성도가 높았다. turbo는 더 멜로디컬했지만 렉이 있었다 |
+| 새 곡·새 버전·BGM은 ACE Music V1 Flash(16-bit, ab3 15 step, cfg 1, native MLX)로 만든다. 앱과 CLI의 기본 엔진이다 | 같은 요청·seed의 노래 4곡과 BGM 요청 3개(강의 배경음·조용한 게임 BGM·숏츠, seed 3개씩)를 A/B로 들려주자, 사용자는 모두 Flash를 골랐다. 결정적인 차이는 XL의 지직거리는 잡음이었고("B 듣고 와서 A를 들으니 체감된다"), 곡의 완성도는 우열을 못 가렸다. 그 잡음은 XL turbo DiT가 만든다. 마스터링 전후 같고, ACE VAE로 다시 인코딩·디코딩해도 Flash 곡은 깨끗하게 남으며, turbo는 step을 8로 묶어 16을 보내도 같은 파일이 나온다. 120초 곡 생성은 Flash 약 16초, XL 약 80초(적재 포함)이고, 최대 메모리는 Flash 16GB(150초 곡), XL 49–65GB다 |
+| 구간 다시 만들기와 커버는 ACE-Step 1.5 XL turbo + 4B 5Hz LM으로 한다. Flash로 만든 버전도 같다 | Flash에는 곡 중간을 다시 만드는 기능이 없다(끝 이어 만들기와 커버만 있다). XL은 사용자 블라인드 청취에서 turbo보다 끊김이 적고 완성도가 높았다. 고친 구간 안에는 XL의 지직거림이 들어갈 수 있다 |
+| 부르지 않은 줄 자동 수리(`--repair-attempts`)는 ACE로 만든 곡에서만 켤 수 있다 | 그 수리는 곡을 만든 엔진으로 구간을 다시 만든다 |
+| 연주곡의 Flash 계획 언어는 `zxx`로 고정한다 | 열어 두면 계획에 `language: unknown`을 적기도 했다 |
+| Flash에 보내는 설명과 가사는 합쳐 4096자 안이어야 하고, 넘으면 보내기 전에 거절한다 | Flash는 넘는 부분을 알리지 않고 잘라 가사 끝이 사라진다. `[Outro]` 태그도 이 안에 들어갈 때만 붙인다 |
+| Flash 버전 음원은 원시 PCM을 피크 −1 dBFS의 16-bit WAV로 저장한다 | Flash의 자체 `music.wav`는 −16 LUFS 마스터라 앱의 −9 LUFS 듣기용 사본을 따로 만든다. 원시 피크는 1을 넘고(저장된 31곡 1.04–2.21), 템포 측정은 16-bit만 읽는다. 100 ms 이하로 깨진 샘플은 Flash 재생기처럼 이어 붙이고 그보다 길면 그 생성을 실패로 둔다(Flash 이슈 #177: 86 ms의 1e34 값이 곡 전체를 무음으로 만들었다) |
+| Flash가 다시 쓰는 계획의 설명(caption)은 고정하지 않는다 | 조용한 게임 BGM에서 Flash는 "no build-up"이라고 써도 계획에 "dramatic, builds"를 적었다. 계획의 설명을 우리 문장으로 고정한 시험(LM worker 패치)은 고정은 됐지만 음량이 더 출렁였고(변동 중앙값 7.8 LU) 강의 배경음의 반복용이 0/3이 됐다. 앱의 태그 문구를 그대로 넣은 것이 강의 배경음에서 가장 좋았다 |
 | `acestep-v15-xl-sft`는 쓰지 않는다 | 보컬은 나오지만 청취에서 음질이 깨졌다 |
 | XL DiT는 메모리 64GB 이상인 Mac에서 FP32로 돌리고, 그보다 작으면 행렬 가중치만 BF16으로 둔다 | 체크포인트와 ACE의 macOS 경로가 FP32다. 96GB M5 Ultra에서 같은 요청·seed로 BF16과 같은 곡이 나왔고(저장된 곡 넷: 파형 상관 0.998–1.000, 차이는 신호보다 24–41 dB 작고 대부분 4 kHz 위), 켜져 있는 동안 7GB를 더 쓰지만(25→32GB) diffusion step이 더 빨랐다(150초 곡 0.33초 대 0.45초). 사용자는 이름을 붙인 A/B 청취에서 FP32가 잡음이 덜하게 들렸다고 했다. 고역(4–16 kHz) 에너지·평탄도·바닥 잡음은 두 정밀도가 같았다 |
 | MLX VAE 디코딩 조각은 512 latent frame | ACE는 메모리가 64GB를 넘으면 2048로 키운다. 96GB에서 150–180초 곡 디코딩이 12–16초 걸리고 서버가 79–82GB까지 올라 swap이 생겼다. 512는 같은 곡을 2.6초에 디코딩했고 소리 차이는 신호보다 80 dB 작았다 |
@@ -30,6 +36,8 @@
 | XL turbo DiT | `ACE-Step/acestep-v15-xl-turbo`, HF revision `d4a0b288b83ebb7e25a8c0b32c573c22e134e8ee`, 4 shard 약 20GB | 모델 카드 MIT, <https://huggingface.co/ACE-Step/acestep-v15-xl-turbo> |
 | 기본 묶음(turbo DiT·VAE·Qwen embedding·1.7B LM) | HF revision `19671f406d603126926c1b7e2adc169acbcade22` | 모델 카드 MIT, <https://huggingface.co/ACE-Step/Ace-Step1.5> |
 | 4B 5Hz LM | `ACE-Step/acestep-5Hz-lm-4B`, HF revision `0a3ec94b557aea7d508da38b31cfe7341f6ff737`, 2 shard 약 8.4GB | 모델 카드 MIT, <https://huggingface.co/ACE-Step/acestep-5Hz-lm-4B> |
+| ACE Music V1 Flash 코드 | `v0.3.2`, commit `9ceb015365da1b90dbeaab9e64f8e75ca6db1e83` (`bootstrap_flash.sh`가 확인), `.runtime/ace-music-flash`, 자체 `.venv`(`uv sync --locked --extra mlx`). Rust 서비스·웹 화면은 쓰지 않고 Python API만 부른다 | Apache-2.0, <https://github.com/ACE-Music/ACE-Music-V1-Flash> |
+| ACE Music V1 Flash 가중치 | `ACE-Music/ACE-Music-V1-Flash`, HF revision `24af681c6be59f85cca8213a898de2e0b854ea04`, `lm`(16-bit)·`drafter`·`dit`·`decoder` 21개 파일 약 13.7GB, `.runtime/models/ace-music-v1-flash` | ACE Music v1 Flash Community License. 생성물에 권리를 주장하지 않고 상업 사용 가능. 다른 사람이 쓰는 앱·제품에는 acemusic.ai로 가는 "ACE Music" 표기가 필요해, 앱 위쪽 막대(모든 화면)·설정의 정보·README·CLI 도움말에 넣었다. 라이선스 문구는 [THIRD-PARTY-NOTICES](../THIRD-PARTY-NOTICES.md)에 있다. 연 매출 50만 달러 통지 조항, 음악 생성 서비스는 별도 라이선스(게임·영상 편집기는 예외), 생성물로 다른 모델을 학습시키지 않는다 |
 | Python | CPython `3.12.12`, 프로젝트·ACE·검사 환경을 각각의 venv로 분리 | PSF |
 | Electron / TypeScript / esbuild | `44.4.3` / `7.0.2` / `0.28.2` | MIT / Apache-2.0 / MIT |
 | 로컬 LLM 도우미(선택) | Ollama 기본 API 또는 OpenAI 호환 loopback 서버 | 사용자가 설치한 런타임·모델의 조건 |
@@ -40,6 +48,12 @@
 존재·크기와 띄울 DiT·LM이 고정 목록에 있는지 확인한 뒤 `HF_HUB_OFFLINE=1`로 ACE를 켠다. ACE는 시작할 때 모델이 없으면
 최신 revision을 받고 Hugging Face가 실패하면 ModelScope에서 받으므로, 파일이 빠지면 새 가중치를 받지 않고 여기서 멈춘다.
 기본 묶음은 하나라도 없으면 ACE가 묶음 전체를 다시 받으려 하므로 쓰지 않는 turbo DiT와 1.7B LM도 지우지 않는다.
+
+Flash 가중치 21개 파일의 크기와 SHA-256은 `scripts/flash-weights.json`에 있다(Hugging Face의 파일 목록·LFS 해시와 대조함).
+`bootstrap_flash.sh`는 위 commit을 받아 확인하고 빠진 가중치만 받은 뒤 모든 파일의 SHA-256을 확인한다
+(`scripts/ace_weights.py verify --pins scripts/flash-weights.json`). `start_flash_api.sh`는 시작마다 고정 파일의 존재·크기를
+확인하고 `HF_HUB_OFFLINE=1`로 켠다. Flash가 저장해 두는 사용자 설정(`~/.config/acemusic`)은 읽지 않도록
+`.runtime/flash-server/`로 돌린다.
 
 가중치 SHA-256:
 

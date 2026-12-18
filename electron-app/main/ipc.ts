@@ -1,6 +1,6 @@
 import { app, dialog, ipcMain, shell, type BrowserWindow } from "electron";
 import crypto from "node:crypto";
-import { access, mkdir } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import type {
   AssistantKind,
@@ -22,7 +22,7 @@ import type {
 } from "../shared.ts";
 import { runCli } from "./cli.ts";
 import { EngineManager } from "./engine.ts";
-import { aceGenerationArgs, aceRepaintArgs, parseExportVariant, parseSongPurpose, requireBgmInput, requirePlanAction } from "./generation-arguments.ts";
+import { aceRepaintArgs, flashGenerationArgs, parseExportVariant, parseSongPurpose, requireBgmInput, requirePlanAction } from "./generation-arguments.ts";
 import { requireLoopbackUrl } from "./files.ts";
 import { engineRoot } from "./paths.ts";
 import { currentSettings, loadAppState, loadSettings, saveSettings, updateAppState } from "./settings.ts";
@@ -56,9 +56,8 @@ export class Controller {
 
   constructor(private window: () => BrowserWindow | null) {
     this.engine = new EngineManager(
-      () => currentSettings().engineBaseUrl,
+      () => ({ songs: currentSettings().engineBaseUrl, edits: currentSettings().editBaseUrl }),
       (engine) => this.send({ type: "engine", engine }),
-      () => currentSettings().musicModel,
     );
     this.tasks = new TaskRunner({
       emit: (task) => this.send({ type: "task", task }),
@@ -116,7 +115,7 @@ export class Controller {
     return this.startingGeneration || this.tasks.busyFolder() !== null;
   }
 
-  // The run brings ACE up itself (see ace_runtime.py); refuse only what it cannot fix.
+  // The run brings its engine up itself (see ace_runtime.py); refuse only what it cannot fix.
   private async requireEngine(): Promise<void> {
     if (this.engine.handoff.active()) throw new Error("AI 도우미가 답하는 중이에요. 답을 받은 뒤 다시 시도하세요.");
     const status = await this.engine.check();
@@ -146,14 +145,14 @@ export class Controller {
   }
 
   private generationArgs(folder: string, count: number): string[] {
-    return aceGenerationArgs(folder, this.seeds(count), currentSettings());
+    return flashGenerationArgs(folder, this.seeds(count), currentSettings());
   }
 
   private async startTask(spec: Omit<TaskSpec, "songId" | "songTitle">, context?: SongContext): Promise<SongState> {
     const state = await loadSong(spec.folder);
     if (context) this.session.assert(context);
     const song = state.song;
-    // The run loads ACE's models, so the assistant's model leaves memory first, under the same lock.
+    // The run loads the engine's models, so the assistant's model leaves memory first, under the same lock.
     await this.engine.handoff.withEngineStarting(async () => {
       await unloadAssistantModel();
       if (context) this.session.assert(context);
@@ -198,7 +197,7 @@ export class Controller {
   }
 
   private productionRuleCatalog(): Promise<ProductionCatalog> {
-    this.productionCatalog ??= runCli<ProductionCatalog>(["production-rules", "--engine", "ace-step"]).catch((error) => {
+    this.productionCatalog ??= runCli<ProductionCatalog>(["production-rules", "--engine", "ace-music-flash"]).catch((error) => {
       this.productionCatalog = null;
       throw error;
     });
@@ -419,7 +418,8 @@ export class Controller {
         if (!Number.isFinite(startSeconds) || !Number.isFinite(endSeconds) || startSeconds < 0 || endSeconds <= startSeconds) throw new Error("구간이 올바르지 않아요.");
         args.push("--start", startSeconds.toFixed(2), "--end", endSeconds.toFixed(2));
       }
-      args.push("--engine", "ace-step");
+      // New versions run on Flash; the planner picks repaint (ACE) only for a chosen range.
+      args.push("--engine", "ace-music-flash");
       args.push(...this.assistantArgs());
       return this.withAssistant(() => runCli<Plan>(args));
     });
@@ -492,7 +492,9 @@ export class Controller {
         kind: "resume",
         folder,
         label: "멈춘 생성 이어서 만들기",
-        args: ["resume", folder, "--engine", "ace-step", "--job-id", target.jobId, "--base-url", currentSettings().engineBaseUrl],
+        // A batch resumes on the engine it was made with: songs made before Flash on ACE.
+        args: ["resume", folder, "--job-id", target.jobId, "--base-url",
+          target.engine === "ace-step" ? currentSettings().editBaseUrl : currentSettings().engineBaseUrl],
         total: target.seeds?.length ?? 1,
         jobKind: "candidate-batch",
       }, context);
@@ -517,13 +519,9 @@ export class Controller {
         await mkdir(directory, { recursive: true });
         await shell.openPath(directory);
       } else if (target?.kind === "engine-log") {
-        const file = this.engine.logFile();
-        try {
-          await access(file);
-          shell.showItemInFolder(file);
-        } catch {
-          throw new Error("아직 엔진 기록이 없어요. 곡을 만들면 엔진을 켜면서 기록이 남아요.");
-        }
+        const file = await this.engine.latestLogFile();
+        if (!file) throw new Error("아직 엔진 기록이 없어요. 곡을 만들면 엔진을 켜면서 기록이 남아요.");
+        shell.showItemInFolder(file);
       }
     });
 
@@ -531,20 +529,19 @@ export class Controller {
       const before = currentSettings();
       const allowed: Partial<Settings> = {};
       for (const key of [
-        "engineBaseUrl", "musicModel", "defaultVersions",
+        "engineBaseUrl", "editBaseUrl", "defaultVersions",
         "defaultDurationSeconds", "feedbackStrength", "assistant",
       ] as const) {
         if (partial && key in partial) (allowed as Record<string, unknown>)[key] = partial[key];
       }
-      if (allowed.musicModel !== undefined && allowed.musicModel !== before.musicModel && (this.tasks.snapshot() || this.startingGeneration)) {
-        throw new Error("곡 만들기가 끝난 뒤 음악 모델을 바꿔 주세요.");
-      }
-      if (allowed.engineBaseUrl !== undefined && requireLoopbackUrl(allowed.engineBaseUrl, "음악 엔진") !== before.engineBaseUrl
-        && (this.tasks.snapshot() || this.startingGeneration)) {
-        throw new Error("곡 만들기가 끝난 뒤 음악 엔진 주소를 바꿔 주세요.");
+      const busy = this.tasks.snapshot() || this.startingGeneration;
+      for (const [key, label] of [["engineBaseUrl", "음악 엔진"], ["editBaseUrl", "구간 수정 엔진"]] as const) {
+        if (allowed[key] !== undefined && requireLoopbackUrl(allowed[key], label) !== before[key] && busy) {
+          throw new Error(`곡 만들기가 끝난 뒤 ${label} 주소를 바꿔 주세요.`);
+        }
       }
       const next = await saveSettings(allowed);
-      if (next.engineBaseUrl !== before.engineBaseUrl || next.musicModel !== before.musicModel) {
+      if (next.engineBaseUrl !== before.engineBaseUrl || next.editBaseUrl !== before.editBaseUrl) {
         void this.engine.check();
       }
       return next;

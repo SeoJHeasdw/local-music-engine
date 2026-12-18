@@ -1,9 +1,11 @@
-"""Keep ACE on the pinned weights in ``scripts/ace-weights.json``.
+"""Keep the music engines on the pinned weights in ``scripts/ace-weights.json`` (ACE-Step)
+and ``scripts/flash-weights.json`` (ACE Music V1 Flash, with ``--pins``).
 
 ACE downloads any model it finds missing when its server starts, from the newest
 revision and, if Hugging Face fails, from ModelScope. ``start_ace_api.sh`` therefore
 runs ``check`` first and starts ACE offline; ``bootstrap_ace.sh`` runs ``download``
 (only the pinned revisions, only when files are missing) and then ``verify``.
+``start_flash_api.sh`` and ``bootstrap_flash.sh`` do the same for Flash.
 
     check     every pinned file is present at its pinned size, and the requested
               models (``--model``) are pinned; fast, for every server start
@@ -11,7 +13,7 @@ runs ``check`` first and starts ACE offline; ``bootstrap_ace.sh`` runs ``downloa
     download  fetch missing pinned files at their pinned revision, then verify
 
 ``check`` and ``verify`` use only the standard library; ``download`` needs the ACE
-runtime's ``huggingface_hub``. Code files (``*.py``) are not pinned here: at every start ACE
+runtime's ``huggingface_hub`` (ACE's or Flash's). Code files (``*.py``) are not pinned here: at every start ACE
 copies them from its own pinned checkout into the model folders.
 """
 
@@ -81,13 +83,14 @@ def download(models: Path, repos: list[dict[str, Any]]) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("action", choices=("check", "verify", "download"))
-    parser.add_argument("--models", type=Path, required=True, help="ACE checkpoints directory (.runtime/models)")
-    parser.add_argument("--model", action="append", default=[], help="a DiT or LM the server will load")
+    parser.add_argument("--models", type=Path, required=True, help="checkpoints directory (.runtime/models)")
+    parser.add_argument("--model", action="append", default=[], help="a model folder the server will load")
+    parser.add_argument("--pins", type=Path, default=PINS, help=f"pin file (default {PINS.name})")
     args = parser.parse_args(argv)
-    repos = load_pins()
+    repos = load_pins(args.pins)
     unpinned = sorted(set(args.model) - pinned_models(repos))
     if unpinned:
-        print(f"not a pinned model: {', '.join(unpinned)}. Add its revision and files to {PINS.name} "
+        print(f"not a pinned model: {', '.join(unpinned)}. Add its revision and files to {args.pins.name} "
               "and docs/DECISIONS.md first.", file=sys.stderr)
         return 1
     if args.action == "download":
@@ -96,11 +99,12 @@ def main(argv: list[str] | None = None) -> int:
     for line in found:
         print(line, file=sys.stderr)
     if found:
-        print("ACE weights do not match the pins. Run ./scripts/bootstrap_ace.sh; it downloads missing pinned "
+        bootstrap = "bootstrap_flash.sh" if args.pins.name == "flash-weights.json" else "bootstrap_ace.sh"
+        print(f"Weights do not match {args.pins.name}. Run ./scripts/{bootstrap}; it downloads missing pinned "
               "files. Remove a file whose size or SHA-256 differs first.", file=sys.stderr)
         return 1
     if args.action != "check":
-        print(f"ACE weights match {PINS.name}", file=sys.stderr)
+        print(f"Weights match {args.pins.name}", file=sys.stderr)
     return 0
 
 

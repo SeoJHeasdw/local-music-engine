@@ -1,5 +1,23 @@
 # Third-party notices
 
+## ACE Music V1 Flash
+
+Music model: **ACE Music** — <https://acemusic.ai>
+
+New songs and versions are made with [ACE Music V1 Flash](https://github.com/ACE-Music/ACE-Music-V1-Flash)
+`v0.3.2` (commit `9ceb015365da1b90dbeaab9e64f8e75ca6db1e83`, Apache-2.0), installed in its own checkout by
+`scripts/bootstrap_flash.sh`. No Flash code is copied into this repository: `scripts/flash_api_server.py`
+calls its Python API, counts prompt characters the way its `acemusic/lm/contract.py` lays the prompt out,
+and bridges corrupt output samples the way its `acemusic/audio_output.py` does for playback.
+
+The weights are downloaded separately (`scripts/flash-weights.json`) and are not part of this repository.
+They are governed by the ACE Music v1 Flash Community License, which ships with them as `LICENSE`:
+
+> ACE Music v1 Flash is licensed under the ACE Music v1 Flash Community License Agreement, Copyright © 2026
+> TimeDomain, Inc. All Rights Reserved.
+
+## MiniMax Music 3
+
 The memory-bounded autoregressive loop and acoustic chunk execution in
 `scripts/music3_api_server.py` adapt the MiniMax Music 3 implementation in
 [Blaizzy/mlx-audio](https://github.com/Blaizzy/mlx-audio/tree/784b29e2691a93ca7483147d86f61859dfaa6296),

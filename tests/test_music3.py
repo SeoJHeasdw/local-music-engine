@@ -240,9 +240,9 @@ def test_music3_resume_uses_only_matching_verified_frozen_request(tmp_path):
 
 def test_unsupported_music3_edits_reject_before_manifest_mutation(tmp_path):
     make_project(tmp_path); before = ProjectStore(tmp_path).load()
-    with pytest.raises(ValueError, match="does not support cover"):
+    with pytest.raises(ValueError, match="covers run on ACE-Step"):
         cover_candidates(tmp_path, candidate_id="old-id", seeds=[1], engine=ENGINE)
-    with pytest.raises(ValueError, match="does not support repaint"):
+    with pytest.raises(ValueError, match="range edits run on ACE-Step"):
         repaint_candidate(tmp_path, start_seconds=1, end_seconds=2, seed=1, engine=ENGINE)
     assert ProjectStore(tmp_path).load() == before
 
@@ -257,25 +257,22 @@ def test_draft_rules_work_with_engine_off_and_disclose_template_origin():
         assert draft["vocalLanguage"] == language
 
 
-def test_cli_and_workflow_default_to_ace_xl_turbo(tmp_path):
+def test_cli_and_workflow_ace_requests_stay_ace_xl_turbo(tmp_path):
     parser = build_parser()
-    for command in (["generate", "song", "--seeds", "1"], ["resume", "song"], ["repaint", "song", "--start", "1", "--end", "2", "--seed", "1"],
-                    ["cover", "song", "--candidate-id", "c", "--seeds", "1"], ["plan", "song", "c", "--feedback", "f"], ["production-rules"]):
+    for command in (["repaint", "song", "--start", "1", "--end", "2", "--seed", "1"],
+                    ["cover", "song", "--candidate-id", "c", "--seeds", "1"]):
         assert parser.parse_args(command).engine == "ace-step"
     assert parser.parse_args(["draft", "--query", "q"]).engine is None
-    assert run(parser.parse_args(["capabilities"])) == {
-        "engine": "ace-step", "model": "acestep-v15-xl-turbo", "maxDurationSeconds": 300,
-        "capabilities": {"text2music": True, "cover": True, "repaint": True, "referenceAudio": False}}
     make_project(tmp_path)
     RecordingAceClient.payloads = []; RecordingAceClient.loaded = ("acestep-v15-xl-turbo", "acestep-5Hz-lm-4B")
-    generate_candidates(tmp_path, seeds=[1], client_factory=RecordingAceClient)
+    generate_candidates(tmp_path, seeds=[1], client_factory=RecordingAceClient, engine="ace-step")
     saved = ProjectStore(tmp_path).load()
     assert saved["requests"][0]["adapter"] == "ace-step-rest" and "engine" not in saved["requests"][0]["parameters"]
     assert saved["jobs"][0]["parameters"]["baseUrl"] == "http://127.0.0.1:18001"
     assert saved["jobs"][0]["parameters"]["engine"] == "ace-step"
     assert RecordingAceClient.payloads[0]["model"] == "acestep-v15-xl-turbo"
     status = project_status(ProjectStore(tmp_path), saved)
-    assert status["engine"] == "ace-step" and status["capabilities"]["repaint"] is True
+    assert status["capabilities"]["repaint"] is True
 
 
 def test_music3_transport_uses_own_late_published_private_credential(tmp_path, monkeypatch):

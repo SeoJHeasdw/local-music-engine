@@ -18,7 +18,7 @@ from typing import Any, Callable, Mapping
 from urllib.parse import parse_qs, urlsplit
 
 from .. import __version__
-from ..engines import ACE_BASE_URL, ACE_ENGINE, MUSIC3_BASE_URL, MUSIC3_ENGINE
+from ..engines import ACE_BASE_URL, ACE_ENGINE, FLASH_BASE_URL, FLASH_ENGINE, MUSIC3_BASE_URL, MUSIC3_ENGINE
 from . import CONTRACT_VERSION, DEFAULT_PORT, ENGINE, default_output_dir
 from .jobs import FINDING_REVIEW_STATES, REVIEW_STATES, JobNotFound, JobStore, now_iso
 from .recipes import InvalidInput
@@ -28,7 +28,7 @@ LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost"})
 MAX_BODY_BYTES = 1 << 20
 MAX_LIST = 500
 # 모델을 쥔 채 떠 있는 음악 서버. 작업이 없어도 그 메모리는 다른 엔진이 쓸 수 없다.
-MODEL_SERVERS = ((ACE_ENGINE, ACE_BASE_URL), (MUSIC3_ENGINE, MUSIC3_BASE_URL))
+MODEL_SERVERS = ((FLASH_ENGINE, FLASH_BASE_URL), (ACE_ENGINE, ACE_BASE_URL), (MUSIC3_ENGINE, MUSIC3_BASE_URL))
 _JOB = r"(?P<job>[^/]+)"
 
 

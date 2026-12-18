@@ -287,11 +287,12 @@ export function findingCopy(finding: Finding): { label: string; message: string;
 }
 
 const modelNames: Record<string, string> = {
+  "ace-music-v1-flash": "ACE Music Flash",
   "acestep-v15-xl-turbo": "ACE-Step XL turbo",
   "acestep-v15-turbo": "ACE-Step turbo",
 };
 
-// Names the DiT the server reports; an unknown checkpoint is shown as it is.
+// Names the model the server reports; an unknown checkpoint is shown as it is.
 export function modelLabel(model: string | null): string {
   return model ? modelNames[model] ?? model : "엔진이 켜지면 표시돼요";
 }

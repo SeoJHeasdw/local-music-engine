@@ -1,11 +1,14 @@
 # 현재 상태와 다음 작업
 
-업데이트: 2026-12-13. 이전 세션의 날짜별 기록은 Git 이력에 있다.
+업데이트: 2026-12-19. 이전 세션의 날짜별 기록은 Git 이력에 있다.
 
 ## 지금 상태
 
-- 앱과 CLI의 기본 엔진은 ACE-Step 1.5 XL turbo + 4B 5Hz LM(native MLX, `127.0.0.1:18001`)이다. Music 3는 코드만
-  남아 있고 `--engine minimax-music3`로 명시할 때만 쓴다(모델·환경 삭제, `scripts/bootstrap_music3.sh`로 복구).
+- 새 곡·새 버전·BGM은 ACE Music V1 Flash `v0.3.2`(native MLX, 16-bit, ab3 15 step, `127.0.0.1:18003`)로 만들고, 구간 다시
+  만들기와 커버는 ACE-Step 1.5 XL turbo + 4B 5Hz LM(`127.0.0.1:18001`)으로 한다. Flash로 만든 버전도 XL로 고친다. 두
+  엔진 모두 일이 올 때 켜지고 끝나면 스스로 꺼진다. Music 3는 코드만 남아 있고 `--engine minimax-music3`로 명시할 때만
+  쓴다(모델·환경 삭제, `scripts/bootstrap_music3.sh`로 복구). 앱·README·CLI 도움말에 acemusic.ai로 가는 "ACE Music"
+  표기가 있다(Flash 가중치 라이선스의 조건, [결정](DECISIONS.md#엔진)).
 - 한 곡을 만들면 생성 → 자동 검사(파일·소리·가사 받아쓰기·리듬·엔진 메타) → 필요한 전곡 재시도 → 재생본 정리 →
   추천까지가 한 흐름이다([자동 품질 검사](AUTO-QUALITY.md)). 부르지 않은 가사 줄은 줄과 구간으로 표시하며, 그
   구간만 다시 만드는 수리는 `--repair-attempts`로 켤 때만 한다. 사람 청취 상태는 항상 `unreviewed`에서 시작한다.
@@ -28,7 +31,58 @@
   맞춘 끊김 없는 반복용(`loop-audio`)을 자른다. 곡 화면은 파형 위에 반복 구간을 표시하고 '이음새 반복 듣기'(Web Audio)로
   돌려 들으며, 내보내기는 곡 전체·반복용 중에 고른다. 드럼이 없는 곡 등 자를 수 없는 버전은 이유만 남는다
   ([BGM 반복용](AUTO-QUALITY.md#bgm-반복용)). 효과음은 이 앱에서 만들지 않는다.
-- 검사: Python 1009개, 앱 129개, 문법·타입 검사 통과.
+- 검사: Python 1031개, 앱 131개, 문법·타입 검사 통과.
+- Flash 연결을 실제 CLI 생성으로 확인했다(2026-12-19, 96GB M5 Ultra).
+  - 'Night Bus'(150초, 감성 힙합 + 기본 여섯 규칙, 98 BPM F minor, `projects/night-bus-flash-20261219`): 엔진 켜기부터
+    검사·정리·듣기용 사본까지 88초(Flash 적재 3.2초, 그리기 22.8초). 계획의 템포·조성·박자가 요청과 같았고 연주
+    템포 98.36이다. 영어 WER 0.14, 가사 단위 88%를 순서대로 들었고 후렴은 86% 이상이다. 같은 곡의 XL 판은 WER 0.62였다.
+    가사 판정이 `unknown`인 것은 받아쓰기에 가사에 없는 말이 섞여서다. Flash가 계획에 '짧은 말하듯 하는 구간'을 넣었다.
+  - 'Lecture Bed'(120초 BGM, 85 BPM F major, `projects/lecture-bed-flash-20261219`): 66초(적재 2.6초, 그리기 16.9초). 계획
+    언어 `zxx`, 템포·조성·박자 일치. 반복용은 15.2–105.7초의 32마디다. 76.2초에 0.36초 드럼 쉼이 반복용 안에 있다.
+    반복용의 끝→처음 이음매와 그 드럼 쉼을 사용자가 듣고 튀거나 끊기는 곳이 없다고 했다
+    (`exports/flash-default-20261219/lecture-bed-loop-seam.wav`).
+  - 구간 다시 만들기: 그 Flash 버전의 사본(`.runtime/flash-repaint-check-20261219/`)에서 40–52초를 XL(4B LM)로 다시
+    만들었다. 109초가 걸렸고 ACE도 5초 안에 꺼졌다. 고친 구간은 아직 귀로 들어 보지 않았다(XL의 지직거림이 그 구간에
+    들어갈 수 있다).
+  - 매번 마지막 생성 뒤 5초 안에 Flash 서버와 모델 프로세스가 모두 꺼졌다. 요청 기록은 `executionKind: real-inference`다.
+  - 메모리(세 프로세스의 footprint 합): 켜져 쉬는 동안 10.7GB, 150초 곡을 그리는 동안 최대 16.0GB.
+
+## Flash를 실제 추론으로 비교한 것(2026-12-13)
+
+96GB M5 Ultra에서 XL(FP32, 앱 경로)과 Flash(16-bit, `acemusic.pipeline.Pipeline` 직접 호출, ab3 15 step, cfg 1,
+`fixed_window`)를 같은 요청·seed로 만들었다. 스크립트·측정은 `.runtime/flash-compare-20261213/`(노래 4곡)과
+`.runtime/bgm-test-20261213/`(BGM), 마스터링한 청취본은 `exports/flash-compare-20261213/`과 `exports/bgm-test-20261213/`에 있다.
+Flash 음원은 앱의 템포 측정이 16-bit만 읽으므로 원시 PCM을 −1 dBFS 16-bit로 저장해 검사했다.
+
+**노래 4곡.** 템포·조성·박자는 둘 다 지켰다.
+
+| 곡 | 가사 오류(XL → Flash) | 지직 스파이크/분, side(XL → Flash) | 그 밖 |
+| --- | --- | --- | --- |
+| Night Bus(98 BPM, 영어) | WER 0.62 → 0.18(XL 1절은 "mm-hmm") | 13.6 → 2.8 | |
+| 한국어 곡 | CER 0.14 → 0.20 | 16.0 → 3.0 | Flash [Outro]에서 마지막 가사 뒤 드럼 6.8초 빔 |
+| Till the Neon Fades | WER 0.28 → 0.12 | 3.3 → 0.3 | Flash 끝이 `abrupt_end` |
+| maxmax 밤 BGM | — | 105.5 → 12.5 | Flash가 계획에서 "epic groove"로 바꿔 씀 |
+
+지직 스파이크는 5 kHz 위를 1 ms 단위로 보고 앞뒤 3 ms보다 8 dB 넘게 튀는 순간을 센 값이다(합성 신호로 확인: 깨끗한 신호
+0, 하이햇 0, 클릭 1062/분). 편곡이 비슷할 때 L−R(side)에서 믿을 만하고, 편곡이 다르면 악기 타격도 함께 센다.
+
+**BGM 요청 3개 × seed 3개.** XL은 앱 CLI(`--purpose bgm`, 규칙 steady-groove·repeated-harmony·clean-production)로,
+Flash는 같은 태그 문구(tag), 문장 설명 + 구간 태그(prose), 계획 설명 고정(pinned) 세 가지로 만들었다.
+
+| 요청 | 엔진 | 음량 변동 중앙값(LU) | 반복용 | side 스파이크/분 중앙값 |
+| --- | --- | --- | --- | --- |
+| 강의 배경음(85 BPM F major 로파이) | XL | 3.5 | 3/3 | 6.0 |
+| | Flash tag | 2.2 | 3/3 | 1.0 |
+| 조용한 게임 BGM(84 BPM D minor) | XL | 2.2 | 2/3 | 3.5 |
+| | Flash tag / prose / pinned | 4.6 / 5.8 / 7.8 | 0/3 모두 `no_kick` | 8–10 |
+| 숏츠(110 BPM A major, 60초) | XL | 2.3 | 1/3 | 20.0 |
+| | Flash prose | 3.5 | 3/3 | 8.0 |
+
+음량 변동은 3초 K-weighted 음량의 p95−p10(앞뒤 8초 제외)이다. Flash 생성은 120초 곡 약 16초, 60초 곡 약 9초였다.
+
+**청취(A = XL, B = Flash, 엔진별 3곡 중 검사로 가장 나은 곡).** 노래 4곡, 강의 배경음, 게임 BGM 모두 B. 게임 BGM은
+측정으로는 XL이 앞섰지만 사용자는 B가 깔끔하고 곡도 낫다고 했고, B를 듣고 A로 돌아오자 A의 지직거림이 들렸다. 강의
+배경음은 곡으로는 우열이 없고 잡음 때문에 B를 골랐다.
 
 ## BGM을 실제 추론으로 확인한 것(2026-10-22)
 
@@ -124,6 +178,9 @@ kick·bass 값은 30–160 Hz를 한 마디 단위로 평균해 곡 중앙값보
 ## 다음 작업
 
 남은 보정 후보와 각각을 만들기 전에 필요한 근거는 [남은 보정 설계](ONE-SONG-FINISHING-DESIGN.md)에 있다.
+
+0. **킥 없는 BGM 반복용**: Flash의 조용한 게임 BGM은 마디 첫 박 킥이 약해 반복용을 못 잘랐다(2026-12-13 시험,
+   3곡 모두 `no_kick`). 게임 BGM에 쓰려면 킥 없이 마디를 찾는 길이 필요하다. 강의 배경음 같은 드럼 있는 BGM은 잘린다.
 
 1. **1·2·3이 이상한 이유 찾기**: 사용자의 설명(어느 부분이 어떻게)을 받아 그 구간을 4번과 대조해 측정하고,
    원본과 그것만 뺀 사본으로 귀로 확인받는다. 확인된 원인만 생성 단계의 기준으로 삼는다. 이것이 무엇을 다음에

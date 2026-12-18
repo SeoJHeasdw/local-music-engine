@@ -307,6 +307,8 @@ export type JobView = {
   resumeOfJobId?: string | null;
   resumedByJobId?: string | null;
   canResume?: boolean;
+  // The engine a stopped batch resumes on: the one it was made with.
+  engine?: string;
   resumeBlockedReason?: string | null;
 };
 
@@ -418,7 +420,8 @@ export type EngineStatus = {
   state: EngineState;
   detail: string;
   baseUrl: string;
-  engine: "ace-step";
+  // The engine that answered: Flash makes songs, ACE-Step edits ranges. Off reports Flash.
+  engine: MusicEngine;
   models: { music: string | null; lm: string | null };
   capabilities: EngineCapabilities;
   maxDurationSeconds: number;
@@ -429,17 +432,27 @@ export type AssistantKind = "rules" | "ollama" | "openai";
 
 export type EngineCapabilities = { text2music: boolean; cover: boolean; repaint: boolean; referenceAudio: boolean };
 
-// The DiT checkpoints this build runs. XL renders the same song with a larger model
-// (listening, 2026-10-06: more finished, fewer glitches); turbo is faster.
-export const ACE_DIT_MODELS = ["acestep-v15-xl-turbo", "acestep-v15-turbo"] as const;
-export type AceDitModel = (typeof ACE_DIT_MODELS)[number];
+export type MusicEngine = "ace-music-flash" | "ace-step";
+
+// The license of the Flash weights asks for this credit, linked, where music is made.
+export const ACE_MUSIC_CREDIT = { text: "ACE Music", url: "https://acemusic.ai/" } as const;
+
+export function isCreditUrl(value: string): boolean {
+  try {
+    return new URL(value).href === ACE_MUSIC_CREDIT.url;
+  } catch {
+    return false;
+  }
+}
 
 export type Settings = {
-  schemaVersion: 3;
-  engine: "ace-step";
+  schemaVersion: 4;
+  engine: "ace-music-flash";
   projectsDir: string;
+  // ACE Music Flash: new songs and new versions.
   engineBaseUrl: string;
-  musicModel: AceDitModel;
+  // ACE-Step XL turbo: range edits, whichever engine made the version.
+  editBaseUrl: string;
   defaultVersions: number;
   defaultDurationSeconds: number;
   feedbackStrength: Strength;

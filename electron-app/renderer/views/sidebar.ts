@@ -1,4 +1,4 @@
-import type { SongSummary } from "../../shared.ts";
+import { ACE_MUSIC_CREDIT, type SongSummary } from "../../shared.ts";
 import { go, navigateHistory, openSong } from "../actions.ts";
 import { byId, h, icon, mount } from "../dom.ts";
 import { elapsed, modelLabel, relativeTime } from "../format.ts";
@@ -121,7 +121,14 @@ export function renderSidebar(): void {
 
 const viewTitles: Record<View, string> = { library: "내 곡", create: "새 곡 만들기", studio: "작업 중인 곡", settings: "설정" };
 
-// The strip above every screen: where you are, and the running task from any screen.
+// The license of the Flash weights asks for "ACE Music", linked to acemusic.ai, where music is
+// made or played: the top strip shows it on every screen, even with the sidebar closed.
+export function creditLink(): HTMLAnchorElement {
+  return h("a", { class: "credit-link", href: ACE_MUSIC_CREDIT.url, target: "_blank", rel: "noopener noreferrer",
+    "data-tip": "음악 모델: ACE Music (acemusic.ai)" }, ACE_MUSIC_CREDIT.text);
+}
+
+// The strip above every screen: where you are, the running task from any screen, and the credit.
 export function renderTopbar(): void {
   const state = get();
   const song = state.song.song;
@@ -133,15 +140,20 @@ export function renderTopbar(): void {
   mount(
     byId("topbar"),
     h("nav", { class: "crumbs", "aria-label": "현재 위치" }, crumbs),
-    task &&
-      !(state.view === "studio" && song?.songId === task.songId) &&
-      h(
-        "button",
-        { type: "button", class: "topbar-task", onClick: () => void openSong(task.songId), "data-tip": "만드는 곡으로 가기" },
-        h("span", { class: "task-spinner small", "aria-hidden": "true" }),
-        h("span", null, `「${task.songTitle}」 ${task.cancelling ? "취소하는 중" : task.label}`),
-        h("span", { class: "mono muted" }, `${Math.round(task.progress * 100)}%`),
-      ),
+    h(
+      "div",
+      { class: "topbar-end" },
+      task &&
+        !(state.view === "studio" && song?.songId === task.songId) &&
+        h(
+          "button",
+          { type: "button", class: "topbar-task", onClick: () => void openSong(task.songId), "data-tip": "만드는 곡으로 가기" },
+          h("span", { class: "task-spinner small", "aria-hidden": "true" }),
+          h("span", null, `「${task.songTitle}」 ${task.cancelling ? "취소하는 중" : task.label}`),
+          h("span", { class: "mono muted" }, `${Math.round(task.progress * 100)}%`),
+        ),
+      creditLink(),
+    ),
   );
 }
 

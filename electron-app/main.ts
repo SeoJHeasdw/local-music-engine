@@ -1,6 +1,7 @@
-import { app, BrowserWindow, dialog, protocol, screen } from "electron";
+import { app, BrowserWindow, dialog, protocol, screen, shell } from "electron";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { ACE_MUSIC_CREDIT, isCreditUrl } from "./shared.ts";
 import { ARTIFACT_SCHEME, handleArtifactRequest } from "./main/audio.ts";
 import { Controller } from "./main/ipc.ts";
 import { distRoot } from "./main/paths.ts";
@@ -66,7 +67,11 @@ function createWindow(saved: WindowState | null): void {
   void window.loadFile(path.join(distRoot, "index.html"), {
     query: screenshotQuery,
   });
-  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  // Only the credit the Flash license asks for opens, and in the person's own browser.
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    if (isCreditUrl(url)) void shell.openExternal(ACE_MUSIC_CREDIT.url);
+    return { action: "deny" };
+  });
   window.webContents.on("will-navigate", (event, url) => {
     if (url !== window.webContents.getURL()) event.preventDefault();
   });
