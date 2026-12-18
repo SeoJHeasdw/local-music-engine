@@ -5,7 +5,6 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from scipy.signal import butter, sosfiltfilt
 
 from local_music_engine import auto_quality, loop_cut, loops, production_rules
 from local_music_engine.auto_quality import quality_policy
@@ -16,7 +15,7 @@ from local_music_engine.views import candidate_rows, library, project_status
 from local_music_engine.workflow import (_frozen_generation_payload, cover_candidates, export_selected, frozen_repaint,
                                          generate_candidates, revise_inputs)
 from test_auto_quality import Reports
-from test_loop_cut import groove, write
+from test_loop_cut import _scattered, groove, quiet_cue, write
 from test_rhythm_workflow import structure_report
 from test_workflow import FakeAceClient
 
@@ -31,11 +30,12 @@ class Groove(FakeAceClient):
         write(destination, groove("iiii" + "g" * 18 + "e", bpm=120))
 
 
-class NoKick(FakeAceClient):
+class NoBeat(FakeAceClient):
+    """A drone and chords with plucks at random times: no kick, and no beat to follow either."""
+
     def download(self, file_path, destination):
         destination.parent.mkdir(parents=True, exist_ok=True)
-        samples = groove("g" * 20, bpm=120)
-        write(destination, sosfiltfilt(butter(4, 300, "high", fs=48000, output="sos"), samples, axis=0))
+        write(destination, _scattered(quiet_cue(20, bpm=120, rest=1.0)[0]))
 
 
 def _generate(root: Path, monkeypatch, *, client=Groove, purpose="bgm", seeds=(1,)) -> ProjectStore:
@@ -158,13 +158,13 @@ def test_a_kill_while_the_loop_is_staged_is_recovered_and_cut_again(song, monkey
     assert result["loopArtifactIds"] and not result["failures"]
 
 
-def test_a_song_without_a_kick_records_why_and_is_not_tried_again(tmp_path, monkeypatch):
-    store = _generate(tmp_path / "song", monkeypatch, client=NoKick)
+def test_a_song_without_a_beat_records_why_and_is_not_tried_again(tmp_path, monkeypatch):
+    store = _generate(tmp_path / "song", monkeypatch, client=NoBeat)
     project = store.load()
     assert not any(artifact["kind"] == LOOP_KIND for artifact in project["artifacts"])
     job = next(job for job in project["jobs"] if job["kind"] == "loop-copy")
     assert job["status"] == "succeeded" and job["outcome"]["status"] == "none"
-    assert job["outcome"]["code"] in {"no_kick", "tempo_unknown"} and job["outcome"]["reason"]
+    assert job["outcome"]["code"] in {"no_beat", "tempo_unknown"} and job["outcome"]["reason"]
     row = next(row for row in candidate_rows(store, project) if row["candidateId"] == _finished(project)["candidateId"])
     assert row["loop"] == {"status": "none", "code": job["outcome"]["code"], "reason": job["outcome"]["reason"]}
     result = loop_versions(store.root)

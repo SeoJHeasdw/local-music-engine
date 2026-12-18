@@ -23,6 +23,14 @@ Where things are measured:
 - The cut is taken from the mastered listening copy (what the app plays and export
   writes); the analysis reads the finished version, sample for sample the same timeline.
 
+Without a downbeat kick (a quiet cue whose low band is a drone, a piano piece) the bar line
+comes from the beat instead: broadband onsets, followed beat by beat from the most regular
+stretch, and a line through the onsets near each beat. On the saved quiet game cues
+(84 BPM, nine Flash takes) the tempo bent by up to 1% across a take and the onsets sat
+2–5 ms (RMS) from that line. Which beat starts the bar is not measured (onset accents, low
+hits and chord changes each disagreed with the kicks of the drum takes), so the loop may
+start on any beat; it is still whole bars long, and the match below picks the start.
+
 The join replaces the loop's first 20 ms with a fade from the audio that follows its end
 into its start. Two near-identical windows are mixed linearly (an equal-power mix of the
 heard song's seam peaked above its limiter ceiling); unrelated ones keep their power.
@@ -34,17 +42,18 @@ from __future__ import annotations
 
 import math
 import wave
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 from scipy.ndimage import uniform_filter1d
-from scipy.signal import butter, find_peaks, hilbert, resample_poly, sosfiltfilt
+from scipy.signal import butter, find_peaks, hilbert, resample_poly, sosfiltfilt, stft
 
 from .music_structure import _decode
 from .played_tempo import song_tempo
 
-LOOP_VERSION = "loop-cut-v3"
+LOOP_VERSION = "loop-cut-v4"
 KICK_CUTOFF_HZ = 120.0
 ENVELOPE_RATE = 4000            # the low band is resampled here before its envelope
 KICK_FLOOR = 0.1                # of the song's peak; the heard song's low band reached about half
@@ -72,11 +81,29 @@ BANDS_HZ = ((30, 120), (120, 500), (500, 2000), (2000, 5000), (5000, 8000))
 SEAM_MARGIN_DB = 2.0
 GAIN_GUARD_DB = 0.5
 
+# The beat, for a song without a downbeat kick.
+BEAT_RATE = 16000
+BEAT_HOP = 32                   # 2 ms
+BEAT_WINDOW = 512               # 32 ms; an attack registers as it enters the window's last quarter
+BEAT_BAND_HZ = (30, 8000)
+BEAT_ONSET_GAP_SECONDS = 0.1
+BEAT_PROMINENCE = 2.0           # of the median onset's
+BEAT_SEED_BEATS = 16            # the most regular stretch this long starts the beat
+BEAT_SEED_TOLERANCE_SECONDS = 0.015
+BEAT_TOLERANCE_SECONDS = 0.025  # an onset this close to the beat the line predicts is that beat
+BEAT_LINE_HALF = 8              # beats on each side in the local line
+BEAT_GAP_LIMIT = 12             # beats without an onset before the beat is lost
+BEAT_RESIDUAL_MAX_SECONDS = 0.010
+BEAT_RESIDUAL_RMS_SECONDS = 0.006   # the quiet game cues 2–5 ms, a lo-fi drum take 2.0
+BAR_SUPPORT_BEATS = 4           # a bar line is measured when, of the beats this far around it,
+BAR_SUPPORT_SHARE = 2 / 3       # at least this share have their onset
+
 REASONS = {
     "tempo_unknown": "템포를 잴 수 없어 반복용을 자르지 못했어요.",
     "tempo_unsteady": "템포가 일정하지 않아 반복용을 자르지 못했어요.",
     "no_kick": "마디 첫 박의 킥 드럼이 거의 없어 마디를 찾지 못했어요.",
-    "groove_too_short": "드럼이 이어지는 부분이 짧아 16마디 이상 반복할 구간이 없어요.",
+    "no_beat": "킥 드럼도, 고르게 이어지는 박도 찾지 못해 마디를 잡지 못했어요.",
+    "groove_too_short": "박이 고르게 이어지는 부분이 짧아 16마디 이상 반복할 구간이 없어요.",
     "no_matching_bars": "처음과 끝이 맞는 마디를 찾지 못해 반복용을 자르지 못했어요.",
     "meter_unsupported": "4/4박자가 아닌 곡은 아직 반복용을 자르지 못해요.",
     "listening_copy_mismatch": "듣기용 사본과 버전의 길이가 달라 반복용을 자르지 못했어요.",
@@ -235,11 +262,175 @@ def downbeat_grid(onsets: np.ndarray, heights: np.ndarray, *, prior_bar: float) 
             "phaseAmbiguous": ambiguous}
 
 
+def beat_onsets(mono: np.ndarray, rate: int) -> tuple[np.ndarray, np.ndarray]:
+    """Onset times and prominences of every part's attacks: spectral flux over 30 Hz–8 kHz.
+
+    A click or pluck is placed within 1 ms of its start, a 30 ms swell about 11 ms after it.
+    """
+
+    audio = resample_poly(mono.astype(np.float64), BEAT_RATE, rate) if rate != BEAT_RATE else mono.astype(np.float64)
+    if len(audio) < 2 * BEAT_WINDOW:
+        return np.zeros(0), np.zeros(0)
+    frequencies, _, spectrum = stft(audio, fs=BEAT_RATE, nperseg=BEAT_WINDOW, noverlap=BEAT_WINDOW - BEAT_HOP,
+                                    boundary=None, padded=False)
+    band = (frequencies >= BEAT_BAND_HZ[0]) & (frequencies < BEAT_BAND_HZ[1])
+    flux = np.maximum(0, np.diff(np.log1p(100 * np.abs(spectrum[band])), axis=1)).sum(axis=0)
+    clock = ((np.arange(len(flux)) + 1) * BEAT_HOP + 0.75 * BEAT_WINDOW) / BEAT_RATE
+    step = BEAT_HOP / BEAT_RATE
+    peaks, properties = find_peaks(flux, distance=max(1, round(BEAT_ONSET_GAP_SECONDS / step)), prominence=0)
+    if not len(peaks):
+        return np.zeros(0), np.zeros(0)
+    prominences = properties["prominences"]
+    keep = (prominences >= BEAT_PROMINENCE * np.median(prominences)) & (peaks > 0) & (peaks < len(flux) - 1)
+    peaks, prominences = peaks[keep], prominences[keep]
+    # Between frames: the vertex of the parabola through the peak and its two neighbours.
+    before, at, after = flux[peaks - 1], flux[peaks], flux[peaks + 1]
+    curvature = before - 2 * at + after
+    shift = np.divide(before - after, 2 * curvature, out=np.zeros(len(peaks)), where=curvature < 0)
+    return clock[peaks] + np.clip(shift, -0.5, 0.5) * step, prominences.astype(float)
+
+
+def _seed_beat(times: np.ndarray, strengths: np.ndarray, prior_beat: float) -> tuple[float, float] | None:
+    """The beat period and one onset on it, from the stretch of 16 beats whose onsets fall on one most."""
+
+    span = BEAT_SEED_BEATS * prior_beat
+    periods = np.arange(prior_beat * (1 - BAR_SEARCH), prior_beat * (1 + BAR_SEARCH), 0.0002)
+    best: tuple[float, float, float] | None = None
+    for start in np.arange(times[0], times[-1] - span + 1e-9, 4 * prior_beat):
+        inside = (times >= start) & (times < start + span)
+        if inside.sum() < BEAT_SEED_BEATS // 2:
+            continue
+        t, w = times[inside], strengths[inside]
+        distance = np.mod(t[None, None, :] - t[None, :, None], periods[:, None, None])
+        distance = np.minimum(distance, periods[:, None, None] - distance)
+        scores = (w * (distance <= BEAT_SEED_TOLERANCE_SECONDS)).sum(axis=2)
+        period, anchor = np.unravel_index(int(np.argmax(scores)), scores.shape)
+        if best is None or scores[period, anchor] > best[0]:
+            best = (float(scores[period, anchor]), float(periods[period]), float(t[anchor]))
+    return None if best is None else best[1:]
+
+
+def _predict_beat(beats: dict[int, tuple[float, float]], number: int, period: float) -> float:
+    """Where beat ``number`` falls on a weighted line through the nearest beats already found."""
+
+    known = sorted(beats, key=lambda found: abs(found - number))[:2 * BEAT_LINE_HALF]
+    if len(known) < 3:
+        return beats[known[0]][0] + (number - known[0]) * period
+    slope, intercept = np.polyfit(np.array(known, dtype=float), [beats[found][0] for found in known], 1,
+                                  w=np.sqrt([beats[found][1] for found in known]))
+    return float(slope * number + intercept)
+
+
+def track_beats(times: np.ndarray, strengths: np.ndarray, *, prior_beat: float) -> dict[int, tuple[float, float]]:
+    """Beat number → (onset time, strength) of every beat that has its onset, followed out from the seed.
+
+    The line ahead comes from the beats just found, so a tempo that bends is followed; after
+    12 beats without an onset the beat is lost and the track ends on that side.
+    """
+
+    seed = _seed_beat(times, strengths, prior_beat) if len(times) >= MINIMUM_DOWNBEATS else None
+    if seed is None:
+        raise LoopNotFound("no_beat")
+    period, anchor = seed
+    first = int(np.argmin(np.abs(times - anchor)))
+    beats = {0: (float(times[first]), float(strengths[first]))}
+    for direction in (1, -1):
+        number, missed = 0, 0
+        while missed <= BEAT_GAP_LIMIT:
+            number += direction
+            expected = _predict_beat(beats, number, period)
+            if not times[0] - prior_beat <= expected <= times[-1] + prior_beat:
+                break
+            near = np.flatnonzero(np.abs(times - expected) <= BEAT_TOLERANCE_SECONDS)
+            if len(near):
+                index = int(near[np.argmin(np.abs(times[near] - expected))])
+                beats[number] = (float(times[index]), float(strengths[index]))
+                missed = 0
+            else:
+                missed += 1
+    return beats
+
+
+def _beat_line(numbers: np.ndarray, times: np.ndarray, weights: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Every beat from the first found to the last, on a weighted line through the beats around it."""
+
+    every = np.arange(numbers[0], numbers[-1] + 1)
+    line = np.empty(len(every))
+    for index, number in enumerate(every):
+        near = np.flatnonzero(np.abs(numbers - number) <= BEAT_LINE_HALF)
+        if len(near) < 3:
+            near = np.argsort(np.abs(numbers - number))[:3]
+        slope, intercept = np.polyfit(numbers[near], times[near], 1, w=np.sqrt(weights[near]))
+        line[index] = slope * number + intercept
+    return every, line
+
+
+def beat_grids(mono: np.ndarray, rate: int, *, prior_beat: float) -> list[dict[str, Any]]:
+    """Four bar grids on the song's beat, one for each beat a bar could start on.
+
+    A bar line is measured where two thirds of the nine beats around it have their onset;
+    only measured bar lines can be a loop's ends.
+    """
+
+    times, strengths = beat_onsets(mono, rate)
+    beats = track_beats(times, strengths, prior_beat=prior_beat)
+    numbers = np.array(sorted(beats))
+    observed = np.array([beats[number][0] for number in numbers])
+    weights = np.array([beats[number][1] for number in numbers])
+    while True:
+        if len(numbers) < 4 * MINIMUM_DOWNBEATS:
+            raise LoopNotFound("no_beat")
+        every, line = _beat_line(numbers, observed, weights)
+        residuals = observed - line[numbers - every[0]]
+        # An onset further off the line than the scatter of a played beat is not this beat's.
+        keep = np.abs(residuals) <= BEAT_RESIDUAL_MAX_SECONDS
+        if keep.all():
+            break
+        numbers, observed, weights = numbers[keep], observed[keep], weights[keep]
+    rms = float(np.sqrt(np.mean(residuals ** 2)))
+    if rms > BEAT_RESIDUAL_RMS_SECONDS:
+        raise LoopNotFound("no_beat")
+    # Before the first beat found and after the last, the beat goes on at the tempo it had there.
+    duration = len(mono) / rate
+    head, tail = line[1] - line[0], line[-1] - line[-2]
+    before = math.ceil(line[0] / head)
+    after = math.ceil(max(0.0, duration - line[-1]) / tail) + 8
+    every = np.arange(every[0] - before, every[-1] + after + 1)
+    line = np.concatenate([line[0] - head * np.arange(before, 0, -1), line, line[-1] + tail * np.arange(1, after + 1)])
+    found = set(numbers.tolist())
+    span = range(-BAR_SUPPORT_BEATS, BAR_SUPPORT_BEATS + 1)
+    supported = {int(number) for number in every
+                 if sum(int(number) + offset in found for offset in span) >= BAR_SUPPORT_SHARE * len(span)}
+    grids = []
+    for phase in range(4):
+        on = (np.mod(every, 4) == phase) & (line >= 0)
+        lines, starts = line[on], every[on]
+        measured = {bar: float(time) for bar, (number, time) in enumerate(zip(starts, lines)) if int(number) in supported}
+        lengths = [lines[bar + 1] - lines[bar] for bar in measured if bar + 1 < len(lines)]
+        grids.append({"barLines": [float(time) for time in lines], "downbeatKicks": measured,
+                      "barSeconds": float(np.mean(lengths)) if lengths else 4 * prior_beat,
+                      "residualRmsSeconds": rms, "residualMaxSeconds": float(np.abs(residuals).max()),
+                      "observedBeats": round(float(len(numbers) / (numbers[-1] - numbers[0] + 1)), 3),
+                      "beatPhase": phase, "phaseAmbiguous": False})
+    return grids
+
+
 def bar_time(grid: dict[str, Any], bar: float) -> float:
-    return float(np.polyval(grid["coefficients"], bar + grid["firstBar"]))
+    lines = grid.get("barLines")
+    if lines is None:
+        return float(np.polyval(grid["coefficients"], bar + grid["firstBar"]))
+    # Measured bar lines, and the bar length at either end carried on past them.
+    last = len(lines) - 1
+    if bar <= 0:
+        return float(lines[0] + bar * (lines[1] - lines[0]))
+    if bar >= last:
+        return float(lines[last] + (bar - last) * (lines[last] - lines[last - 1]))
+    return float(np.interp(bar, np.arange(len(lines)), lines))
 
 
 def bar_length(grid: dict[str, Any], bar: float) -> float:
+    if grid.get("barLines") is not None:
+        return bar_time(grid, bar + 1) - bar_time(grid, bar)
     a, b, _ = grid["coefficients"]
     return float(2 * a * (bar + grid["firstBar"] + 0.5) + b)
 
@@ -287,10 +478,12 @@ def _distances(features: np.ndarray) -> np.ndarray:
     return np.sqrt(np.mean(difference ** 2, axis=2))
 
 
-def choose_loop(grid: dict[str, Any], features: np.ndarray, *, usable_end_seconds: float | None = None) -> dict[str, Any]:
+def choose_loop(grid: dict[str, Any], features: np.ndarray, *, usable_end_seconds: float | None = None,
+                accept: Callable[[int, int], bool] | None = None) -> dict[str, Any]:
     """The longest whole-bar loop whose ends match, then the closest match, then the earliest.
 
     With ``usable_end_seconds``, only loops whose end and the audio read just after it lie before it.
+    With ``accept(start, end)``, only matching loops it accepts.
     """
 
     bars = len(features)
@@ -321,7 +514,8 @@ def choose_loop(grid: dict[str, Any], features: np.ndarray, *, usable_end_second
                 continue
             any_tempo = True
             candidates.append((pair(start, end), start))
-        passing = [candidate for candidate in candidates if candidate[0] <= threshold]
+        passing = [candidate for candidate in candidates if candidate[0] <= threshold
+                   and (accept is None or accept(candidate[1], candidate[1] + length))]
         if passing:
             # Matches this close are the same to the ear; the earlier start keeps more of the song.
             best = min(score for score, _ in passing)
@@ -334,6 +528,16 @@ def choose_loop(grid: dict[str, Any], features: np.ndarray, *, usable_end_second
 
 def _rms_db(audio: np.ndarray) -> float:
     return 10 * math.log10(float(np.mean(np.square(audio, dtype=np.float64))) + 1e-12)
+
+
+def seam_level(loop: np.ndarray, rate: int, bar_seconds: float, bars: int) -> tuple[float, float]:
+    """The level change across the seam, and the 90th percentile of the change across each bar line inside."""
+
+    beat = int(round(bar_seconds / 4 * rate))
+    seam = abs(_rms_db(loop[-beat:]) - _rms_db(loop[:beat]))
+    inside = [abs(_rms_db(loop[point - beat:point]) - _rms_db(loop[point:point + beat]))
+              for point in (int(round(bar * bar_seconds * rate)) for bar in range(1, bars))]
+    return seam, float(np.percentile(inside, 90)) if inside else 0.0
 
 
 def find_loop(analysis: Path | str, listening: Path | str, *, reference_bpm: float | None,
@@ -361,15 +565,23 @@ def find_loop(analysis: Path | str, listening: Path | str, *, reference_bpm: flo
         raise LoopNotFound("tempo_unknown")
     _, mono = _mono(analysis)
     onsets, heights = kick_onsets(mono, rate)
-    grid = downbeat_grid(onsets, heights, prior_bar=4 * 60 / tempo["playedBpm"])
-    if grid["phaseAmbiguous"]:
+    prior_bar = 4 * 60 / tempo["playedBpm"]
+    try:
+        grids, source = [downbeat_grid(onsets, heights, prior_bar=prior_bar)], "kick"
+    except LoopNotFound as missing:
+        if missing.code != "no_kick":
+            raise
+        grids, source = beat_grids(mono, rate, prior_beat=prior_bar / 4), "beats"
+    if grids[0]["phaseAmbiguous"]:
         warnings.append("phase_ambiguous")
-    bars = 0
-    while bar_time(grid, bars + 1) <= len(mono) / rate:
-        bars += 1
-    features = bar_features(mono, rate, grid, bars)
-    choice = choose_loop(grid, features, usable_end_seconds=usable_end_seconds)
-    # Both ends sit the same distance before their own measured kick, so the groove carries on.
+    # On the beat, a quiet cue offers many loops; one whose seam render_loop would flag gives way to one it passes.
+    tiers = [None]
+    if source == "beats":
+        copy = _read(listening)
+        tiers = [_seam_check(copy, listening, analysis, rate, gain=True), _seam_check(copy, listening, analysis, rate, gain=False),
+                 None]
+    grid, choice = _best_loop(mono, rate, grids, usable_end_seconds, tiers)
+    # Both ends sit the same distance before their own measured bar line, so the groove carries on.
     start_kick = grid["downbeatKicks"][choice["startBar"]]
     end_kick = grid["downbeatKicks"][choice["endBar"]]
     start_frame = int(round((start_kick - PRE_ONSET_SECONDS) * rate))
@@ -378,20 +590,84 @@ def find_loop(analysis: Path | str, listening: Path | str, *, reference_bpm: flo
     fade = int(round(CROSSFADE_SECONDS * rate))
     if start_frame < 0 or end_frame + fade > frames:
         raise LoopNotFound("groove_too_short")
+    measured = ({"downbeatKicks": len(grid["downbeatKicks"])} if source == "kick" else
+                {"measuredBars": len(grid["downbeatKicks"]), "observedBeats": grid["observedBeats"],
+                 "beatPhase": grid["beatPhase"]})
     return {"version": LOOP_VERSION, "sampleRate": rate, "channels": channels,
             "startFrame": start_frame, "endFrame": end_frame,
             "startSeconds": round(start_frame / rate, 6), "endSeconds": round(end_frame / rate, 6),
             "durationSeconds": round((end_frame - start_frame) / rate, 6),
             "bars": choice["bars"], "beatsPerBar": 4, "barSeconds": round(loop_bar, 6),
-            "bpm": round(4 * 60 / loop_bar, 3), "startBar": choice["startBar"],
+            "bpm": round(4 * 60 / loop_bar, 3), "startBar": choice["startBar"], "barSource": source,
             "tempo": {"playedTempoBpm": tempo["playedBpm"], "downbeatBpm": round(4 * 60 / grid["barSeconds"], 4),
                       "loopEndsBpm": [round(4 * 60 / bar_length(grid, choice[key]), 3) for key in ("startBar", "endBar")],
                       "residualRmsMs": round(grid["residualRmsSeconds"] * 1000, 2),
-                      "residualMaxMs": round(grid["residualMaxSeconds"] * 1000, 2),
-                      "downbeatKicks": len(grid["downbeatKicks"])},
+                      "residualMaxMs": round(grid["residualMaxSeconds"] * 1000, 2), **measured},
             "match": {key: choice[key] for key in ("score", "threshold", "controlPairs", "candidates")},
             **({} if usable_end_seconds is None else {"usableEndSeconds": round(usable_end_seconds, 6)}),
             "warnings": warnings}
+
+
+def _best_loop(mono: np.ndarray, rate: int, grids: list[dict[str, Any]], usable_end_seconds: float | None,
+               tiers: list[Callable[[dict[str, Any], int, int], bool] | None]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The loop of the grid that gives the longest; then the closest match, then the earliest start.
+
+    A kick gives one grid. The beat gives four, one per beat a bar could start on, each
+    compared against its own control pairs. ``tiers`` are checks ``(grid, start, end)`` a
+    loop must pass, tried in turn until one leaves a loop; ``None`` checks nothing.
+    """
+
+    features = []
+    for grid in grids:
+        bars = 0
+        while bar_time(grid, bars + 1) <= len(mono) / rate:
+            bars += 1
+        features.append(bar_features(mono, rate, grid, bars))
+    found, failures = [], []
+    for check in tiers:
+        for grid, bar_rows in zip(grids, features):
+            try:
+                accept = None if check is None else (lambda start, end, grid=grid: check(grid, start, end))
+                choice = choose_loop(grid, bar_rows, usable_end_seconds=usable_end_seconds, accept=accept)
+            except LoopNotFound as missing:
+                failures.append(missing)
+                continue
+            found.append((grid, choice))
+        if found:
+            break
+    if not found:
+        # Report how far the closest grid got.
+        raise max(failures, key=lambda missing: ("groove_too_short", "tempo_unsteady", "no_matching_bars").index(missing.code))
+    longest = max(choice["bars"] for _, choice in found)
+    found = [(grid, choice) for grid, choice in found if choice["bars"] == longest]
+    best = min(choice["score"] / choice["threshold"] for _, choice in found)
+    return min(((grid, choice) for grid, choice in found if choice["score"] / choice["threshold"] <= best + MATCH_TIE),
+               key=lambda pair: bar_time(pair[0], pair[1]["startBar"]))
+
+
+def _seam_check(copy: np.ndarray, listening: Path, analysis: Path, rate: int, *,
+                gain: bool) -> Callable[[dict[str, Any], int, int], bool]:
+    """Whether a loop between two measured bar lines of the listening ``copy`` passes render_loop's
+    seam level check and, with ``gain``, its mastering gain check (the 20 ms crossfade aside)."""
+
+    def check(grid: dict[str, Any], start: int, end: int) -> bool:
+        lines = grid["downbeatKicks"]
+        first, last = (int(round((lines[bar] - PRE_ONSET_SECONDS) * rate)) for bar in (start, end))
+        seam, control = seam_level(copy[first:last], rate, (lines[end] - lines[start]) / (end - start), end - start)
+        if seam > control + SEAM_MARGIN_DB:
+            return False
+        gains = mastering_gains(listening, analysis, (first, last), rate) if gain else [0.0, 0.0]
+        return abs(gains[0] - gains[1]) <= GAIN_GUARD_DB
+
+    return check
+
+
+def mastering_gains(listening: Path, analysis: Path, points: tuple[int, int], rate: int) -> list[float]:
+    """How much the mastered copy raised the 0.28 s after each cut point over the finished version."""
+
+    offset, length = int(0.02 * rate), int(0.28 * rate)
+    return [_rms_db(_read(listening, point + offset, length)) - _rms_db(_read(analysis, point + offset, length))
+            for point in points]
 
 
 def _write_pcm24(path: Path, audio: np.ndarray, rate: int) -> None:
@@ -426,12 +702,7 @@ def render_loop(listening: Path | str, destination: Path | str, plan: dict[str, 
             mixed, law = powered, "equal-power"
     loop[:fade] = mixed.astype(np.float32)
     _write_pcm24(destination, loop, rate)
-    beat = int(round(plan["barSeconds"] / 4 * rate))
-    # The level change across the seam, against the change across each bar line inside the loop.
-    seam = abs(_rms_db(loop[-beat:]) - _rms_db(loop[:beat]))
-    inside = [abs(_rms_db(loop[point - beat:point]) - _rms_db(loop[point:point + beat]))
-              for point in (int(round(bar * plan["barSeconds"] * rate)) for bar in range(1, plan["bars"]))]
-    control = float(np.percentile(inside, 90)) if inside else 0.0
+    seam, control = seam_level(loop, rate, plan["barSeconds"], plan["bars"])
     warnings = list(plan["warnings"])
     if seam > control + SEAM_MARGIN_DB:
         warnings.append("seam_level_differs")
@@ -441,12 +712,7 @@ def render_loop(listening: Path | str, destination: Path | str, plan: dict[str, 
     if analysis is not None:
         # The cut was chosen on the finished version and taken from its mastered copy; the two
         # ends should have met the limiter alike.
-        gains = []
-        for point in (start, end):
-            offset = int(0.02 * rate)
-            mastered = _read(listening, point + offset, int(0.28 * rate))
-            finished = _read(Path(analysis), point + offset, int(0.28 * rate))
-            gains.append(_rms_db(mastered) - _rms_db(finished))
+        gains = mastering_gains(listening, Path(analysis), (start, end), rate)
         result["masteringGainDb"] = [round(gain, 2) for gain in gains]
         if abs(gains[0] - gains[1]) > GAIN_GUARD_DB:
             warnings.append("mastering_gain_differs")

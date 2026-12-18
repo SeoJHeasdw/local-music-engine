@@ -304,9 +304,12 @@ export function loopSummaryText(loop: VersionLoop | null | undefined): string | 
 export function loopReportLines(loop: VersionLoop | null | undefined): Array<{ text: string; tone: "ok" | "warning" }> {
   if (!loop) return [];
   if (loop.status !== "ready") return [{ text: loop.reason, tone: "warning" }];
+  const where = loop.barSource === "beats"
+    ? "잘랐어요. 킥 드럼이 없는 곡이라 마디 첫 박 대신 악기 소리가 나는 박에 맞췄어요"
+    : "마디 첫 박의 킥에 맞춰 잘랐어요";
   const lines: Array<{ text: string; tone: "ok" | "warning" }> = [{
     tone: "ok",
-    text: `${loop.startSeconds.toFixed(2)}초부터 ${loop.endSeconds.toFixed(2)}초까지 ${loop.bars}마디(${loopLength(loop.durationSeconds)})를 마디 첫 박의 킥에 맞춰 잘랐어요. 실제 빠르기 ${Math.round(loop.bpm * 10) / 10} BPM.`,
+    text: `${loop.startSeconds.toFixed(2)}초부터 ${loop.endSeconds.toFixed(2)}초까지 ${loop.bars}마디(${loopLength(loop.durationSeconds)})를 ${where}. 실제 빠르기 ${Math.round(loop.bpm * 10) / 10} BPM.`,
   }];
   for (const warning of loop.warnings) lines.push({ text: LOOP_WARNINGS[warning] ?? warning, tone: "warning" });
   return lines;

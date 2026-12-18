@@ -22,6 +22,11 @@ test("a verified loop reaches the renderer as an audio token, never a path", () 
   assert.equal(loopFromStatus({ ...ready, bars: Number.NaN }, "/x.wav"), null);
   const warned = loopFromStatus({ ...ready, warnings: ["phase_ambiguous", 3, null] }, "/x.wav");
   assert.deepEqual(warned?.status === "ready" && warned.warnings, ["phase_ambiguous"]);
+  // Where the bars came from: the beat only when the engine says so.
+  assert.equal(warned?.status === "ready" && warned.barSource, "kick");
+  const onBeat = loopFromStatus({ ...ready, barSource: "beats" }, "/x.wav");
+  assert.equal(onBeat?.status === "ready" && onBeat.barSource, "beats");
+  assert.equal((loopFromStatus({ ...ready, barSource: "../x" }, "/x.wav") as { barSource?: string }).barSource, "kick");
   // A version without a loop says why, in the engine's words.
   assert.deepEqual(loopFromStatus({ status: "none", code: "no_kick", reason: "킥 드럼이 거의 없어요." }, ""), { status: "none", code: "no_kick", reason: "킥 드럼이 거의 없어요." });
   assert.equal(loopFromStatus({ status: "something" }, "/x.wav"), null);
@@ -53,7 +58,10 @@ test("the loop is described in a row and in the checks tab", () => {
   const loop = loopFromStatus({ ...ready, warnings: ["phase_ambiguous"] }, "/x.wav");
   assert.equal(loopSummaryText(loop), "반복용 1분 4초 · 24마디");
   const lines = loopReportLines(loop);
-  assert.match(lines[0]!.text, /10\.65초부터 74\.65초까지 24마디/);
+  assert.match(lines[0]!.text, /10\.65초부터 74\.65초까지 24마디\(1분 4초\)를 마디 첫 박의 킥에 맞춰/);
+  const beatLine = loopReportLines(loopFromStatus({ ...ready, barSource: "beats" }, "/x.wav"))[0]!;
+  assert.match(beatLine.text, /킥 드럼이 없는 곡이라 마디 첫 박 대신 악기 소리가 나는 박에 맞췄어요\. 실제 빠르기 90 BPM\./);
+  assert.equal(beatLine.tone, "ok");
   assert.equal(lines[1]!.tone, "warning");
   assert.equal(loopSummaryText({ status: "none", code: "no_kick", reason: "킥 드럼이 거의 없어요." }), "반복용 없음");
   assert.deepEqual(loopReportLines({ status: "none", code: "no_kick", reason: "킥 드럼이 거의 없어요." }), [{ text: "킥 드럼이 거의 없어요.", tone: "warning" }]);

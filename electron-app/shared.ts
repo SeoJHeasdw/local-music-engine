@@ -212,7 +212,7 @@ export type EditSplice = {
 /** The seamless loop of a BGM version, or why it has none. */
 export type VersionLoop =
   | { status: "ready"; startSeconds: number; endSeconds: number; durationSeconds: number; bars: number; bpm: number;
-      sampleRate: number; warnings: string[]; audioUrl: string }
+      sampleRate: number; barSource: "kick" | "beats"; warnings: string[]; audioUrl: string }
   | { status: "none" | "failed" | "missing"; code: string; reason: string };
 
 export type Version = {

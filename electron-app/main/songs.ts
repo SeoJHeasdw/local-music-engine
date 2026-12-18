@@ -298,7 +298,9 @@ export function loopFromStatus(raw: unknown, loopPath: string | undefined): Vers
     if (!loopPath || fields.some((value) => value === null)) return null;
     const [startSeconds, endSeconds, durationSeconds, bars, bpm, sampleRate] = fields as number[];
     const warnings = Array.isArray(loop.warnings) ? loop.warnings.filter((item): item is string => typeof item === "string").slice(0, 10) : [];
-    return { status: "ready", startSeconds, endSeconds, durationSeconds, bars, bpm, sampleRate, warnings, audioUrl: audioUrlFor(loopPath) };
+    // A loop of a song without a kick was cut on the beat; anything else was cut on downbeat kicks.
+    const barSource = loop.barSource === "beats" ? "beats" : "kick";
+    return { status: "ready", startSeconds, endSeconds, durationSeconds, bars, bpm, sampleRate, barSource, warnings, audioUrl: audioUrlFor(loopPath) };
   }
   if (typeof loop.status === "string" && LOOP_REASONS.has(loop.status)) {
     const text = (value: unknown, fallback: string) => (typeof value === "string" && value ? value.slice(0, 200) : fallback);

@@ -39,7 +39,7 @@ def _edit_splice(artifacts: dict[str, dict[str, Any]], candidate: dict[str, Any]
     return {key: splice.get(key) for key in ("applied", "reason", "changedRange", "gainDb", "peakReductionDb")}
 
 
-LOOP_FIELDS = ("startSeconds", "endSeconds", "durationSeconds", "bars", "bpm", "sampleRate", "warnings")
+LOOP_FIELDS = ("startSeconds", "endSeconds", "durationSeconds", "bars", "bpm", "sampleRate", "barSource", "warnings")
 
 
 def _loop_view(store: ProjectStore, project: dict[str, Any], candidate: dict[str, Any], parameters: dict[str, Any],

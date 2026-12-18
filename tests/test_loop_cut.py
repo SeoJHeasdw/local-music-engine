@@ -1,4 +1,4 @@
-"""Where a BGM loop is cut: on whole bars between downbeat kicks, or not at all with a reason."""
+"""Where a BGM loop is cut: on whole bars between downbeat kicks or, without a kick, on the beat; or not at all with a reason."""
 
 import wave
 from pathlib import Path
@@ -7,7 +7,8 @@ import numpy as np
 import pytest
 
 from local_music_engine import loop_cut
-from local_music_engine.loop_cut import LoopNotFound, choose_loop, downbeat_grid, find_loop, kick_onsets, render_loop
+from local_music_engine.loop_cut import (LoopNotFound, beat_onsets, choose_loop, downbeat_grid, find_loop, kick_onsets,
+                                         render_loop)
 
 RATE = 48_000
 CHORDS = ((220.0, 277.2, 329.6), (196.0, 246.9, 293.7), (174.6, 220.0, 261.6), (164.8, 207.7, 246.9))
@@ -57,6 +58,39 @@ def groove(layout: str, *, bpm: float = 90.0, end_bpm: float | None = None, four
     return np.stack([audio, 0.95 * audio], axis=1)
 
 
+PLUCK = np.sin(2 * np.pi * 880 * np.arange(int(0.25 * RATE)) / RATE) * np.exp(-np.arange(int(0.25 * RATE)) / RATE * 18)
+
+
+def quiet_cue(bars: int = 40, *, bpm: float = 84.0, end_bpm: float | None = None, rest: float = 0.2,
+              seed: int = 5) -> tuple[np.ndarray, np.ndarray]:
+    """A quiet game cue: a loud low drone, chords that change each bar and repeat every four, and
+    a high pluck on most beats (``rest`` of them are silent). Nothing marks a downbeat.
+
+    Returns the audio and the time of every beat.
+    """
+
+    tempi = np.linspace(bpm, end_bpm or bpm, bars)
+    starts = np.concatenate([[0.0], np.cumsum(4 * 60 / tempi)])
+    t = np.arange(int(starts[-1] * RATE) + RATE) / RATE
+    # The drone swells on its own slow cycle, so the low band has peaks that are no bar's.
+    audio = 0.5 * np.sin(2 * np.pi * 73.4 * t) * (0.8 + 0.2 * np.sin(2 * np.pi * t / 1.9))
+    silent = np.random.default_rng(seed).random(4 * bars) < rest
+    beats = []
+    for bar in range(bars):
+        first, last = int(starts[bar] * RATE), int(starts[bar + 1] * RATE)
+        local = t[first:last] - starts[bar]
+        edge = np.minimum(1.0, np.minimum(local, local[-1] - local) / 0.05)
+        audio[first:last] += 0.12 * edge * sum(np.sin(2 * np.pi * frequency * local) for frequency in CHORDS[bar % 4]) / 3
+        for step in range(4):
+            at = starts[bar] + step * (starts[bar + 1] - starts[bar]) / 4
+            beats.append(at)
+            if not silent[4 * bar + step]:
+                index = int(at * RATE)
+                audio[index:index + len(PLUCK)] += 0.25 * PLUCK[:len(audio) - index]
+    audio = audio / np.abs(audio).max() * 0.5
+    return np.stack([audio, 0.95 * audio], axis=1), np.array(beats)
+
+
 def write(path: Path, samples: np.ndarray, *, width: int = 2) -> Path:
     scale = (1 << (8 * width - 1)) - 1
     integers = np.rint(np.clip(samples, -1, 1) * scale).astype("<i4")
@@ -92,6 +126,7 @@ def test_the_heard_song_layout_loops_24_bars_from_the_first_drum_bar(tmp_path):
     assert abs(plan["endFrame"] - plan["startFrame"] - 24 * bar * RATE) <= 2
     assert abs(plan["bpm"] - 90) < 0.01 and plan["warnings"] == []
     assert plan["tempo"]["residualRmsMs"] < 1
+    assert plan["barSource"] == "kick" and plan["tempo"]["downbeatKicks"] == 24
 
 
 def test_a_loop_ends_before_the_copy_starts_to_fade(tmp_path):
@@ -139,21 +174,107 @@ def test_four_on_the_floor_still_loops_but_says_its_downbeat_is_a_guess(tmp_path
     assert "phase_ambiguous" in plan["warnings"]
 
 
+def _nearest(times: np.ndarray, at: float) -> float:
+    return float(at - times[np.argmin(np.abs(times - at))])
+
+
+def test_a_quiet_cue_without_a_kick_loops_on_its_beat(tmp_path):
+    samples, beats = quiet_cue()
+    onsets, heights = kick_onsets(samples.mean(axis=1), RATE)
+    with pytest.raises(LoopNotFound, match="no_kick"):
+        downbeat_grid(onsets, heights, prior_bar=4 * 60 / 84)
+    finished, listening = pair(tmp_path, samples)
+    plan = find_loop(finished, listening, reference_bpm=84, time_signature="4")
+    assert plan["barSource"] == "beats" and plan["bars"] == 32 and plan["warnings"] == []
+    # Both ends sit 30 ms before a beat, within 2 ms, and the loop is whole bars long.
+    for seconds in (plan["startSeconds"], plan["endSeconds"]):
+        assert abs(_nearest(beats, seconds + loop_cut.PRE_ONSET_SECONDS)) < 0.002
+    assert abs(plan["durationSeconds"] - 32 * 4 * 60 / 84) < 0.002
+    assert plan["tempo"]["residualRmsMs"] < 1 and plan["tempo"]["measuredBars"] >= 32
+    rendered = render_loop(listening, tmp_path / "loop.wav", plan, analysis=finished)
+    assert rendered["warnings"] == []
+
+
+def test_the_beat_follows_a_tempo_that_bends_by_one_percent(tmp_path):
+    # The saved quiet game cues bent by up to 1% over a take.
+    samples, beats = quiet_cue(end_bpm=83.2)
+    finished, listening = pair(tmp_path, samples)
+    plan = find_loop(finished, listening, reference_bpm=84, time_signature="4")
+    start, end = plan["tempo"]["loopEndsBpm"]
+    assert plan["barSource"] == "beats" and plan["bars"] >= 16 and abs(end / start - 1) <= loop_cut.TEMPO_MATCH
+    for seconds in (plan["startSeconds"], plan["endSeconds"]):
+        assert abs(_nearest(beats, seconds + loop_cut.PRE_ONSET_SECONDS)) < 0.002
+
+
+def test_a_beat_with_many_silent_beats_still_loops(tmp_path):
+    finished, listening = pair(tmp_path, quiet_cue(rest=0.35)[0])
+    plan = find_loop(finished, listening, reference_bpm=84, time_signature="4")
+    assert plan["barSource"] == "beats" and plan["bars"] >= 16
+
+
+def test_clicks_without_a_kick_loop_on_the_beat(tmp_path):
+    # Chords with a click on every beat: the played-tempo search hears a beat, nothing is below 120 Hz.
+    samples = groove("ii" + "b" * 24 + "e")
+    t = np.arange(len(samples)) / RATE
+    samples = samples + ((np.mod(t, 60 / 90) < 0.004) * np.sin(2 * np.pi * 3000 * t) * 0.3)[:, None]
+    finished, listening = pair(tmp_path, samples)
+    plan = find_loop(finished, listening, reference_bpm=90, time_signature="4")
+    assert plan["barSource"] == "beats" and plan["bars"] >= 16
+    assert abs(plan["durationSeconds"] - plan["bars"] * 4 * 60 / 90) < 0.002
+
+
+def test_on_the_beat_a_loop_the_seam_checks_would_flag_is_passed_over(tmp_path):
+    grid = {"downbeatKicks": {bar: bar * 2.0 for bar in range(40)}}
+    copy = np.full((80 * RATE, 2), 0.1)
+    # In the copy the last beat before bar 20's cut is 20 dB louder than everything else.
+    copy[int((40 - 0.5 - loop_cut.PRE_ONSET_SECONDS) * RATE):int((40 - loop_cut.PRE_ONSET_SECONDS) * RATE)] = 0.9
+    finished = copy.copy()
+    # Mastering raised the 0.28 s after bar 28's cut 3 dB less than the rest.
+    after = int((56 - loop_cut.PRE_ONSET_SECONDS) * RATE)
+    finished[after:after + int(0.4 * RATE)] *= 10 ** (3 / 20)
+    finished_path, listening = write(tmp_path / "f.wav", finished, width=3), write(tmp_path / "l.wav", copy, width=3)
+    check = loop_cut._seam_check(loop_cut._read(listening), listening, finished_path, RATE, gain=True)
+    level_only = loop_cut._seam_check(loop_cut._read(listening), listening, finished_path, RATE, gain=False)
+    assert not level_only(grid, 4, 20) and level_only(grid, 4, 28) and level_only(grid, 12, 36)
+    assert not check(grid, 4, 28) and check(grid, 12, 36)
+    kicks = {bar: bar * 2.0 for bar in range(34)}
+    grid = {"downbeatKicks": kicks, "coefficients": [0.0, 2.0, 0.0], "firstBar": 0}
+    repeating = np.tile(np.arange(4 * 72, dtype=float).reshape(4, 72), (9, 1))[:34]
+    choice = choose_loop(grid, repeating, accept=lambda start, end: start != 0)
+    assert (choice["bars"], choice["startBar"]) == (24, 1)
+
+
+def test_onsets_are_placed_on_their_attack():
+    t = np.arange(int(12 * RATE)) / RATE
+    attacks = np.arange(0.5, 11, 0.7)
+    audio = sum((t >= at) * np.sin(2 * np.pi * 440 * (t - at)) * np.exp(-np.clip(t - at, 0, None) * 8) for at in attacks)
+    onsets, _ = beat_onsets(0.3 * audio + 0.02 * np.sin(2 * np.pi * 110 * t), RATE)
+    assert max(abs(_nearest(onsets, at)) for at in attacks) < 0.001
+
+
+def _scattered(samples: np.ndarray, seed: int = 1) -> np.ndarray:
+    """The same drone and chords with plucks at random times: onsets, but no beat."""
+
+    audio = samples[:, 0].copy()
+    for at in np.cumsum(np.random.default_rng(seed).exponential(0.4, 400)):
+        index = int(at * RATE)
+        if index + len(PLUCK) < len(audio):
+            audio[index:index + len(PLUCK)] += 0.12 * PLUCK
+    audio = audio / np.abs(audio).max() * 0.5
+    return np.stack([audio, audio], axis=1)
+
+
 @pytest.mark.parametrize(("layout", "kwargs", "code"), [
-    ("ii" + "b" * 24 + "e", {}, "no_kick"),                       # chords and nothing on the downbeat
+    ("scattered", {}, "no_beat"),                                 # no kick, and onsets that keep no beat
     ("iiii" + "g" * 12 + "ee", {}, "groove_too_short"),
     ("iiii" + "g" * 28 + "ee", {"end_bpm": 92.0}, "tempo_unsteady"),
 ])
 def test_what_cannot_be_measured_is_reported_instead_of_a_loop(tmp_path, layout, kwargs, code):
-    samples = groove(layout, **kwargs)
-    if code == "no_kick":
-        # Keep a beat the played-tempo search can hear, but nothing below 120 Hz.
-        t = np.arange(len(samples)) / RATE
-        clicks = (np.mod(t, 60 / 90) < 0.004) * np.sin(2 * np.pi * 3000 * t) * 0.3
-        samples = samples + clicks[:, None]
+    samples = _scattered(quiet_cue(rest=1.0)[0]) if layout == "scattered" else groove(layout, **kwargs)
+    bpm = 84 if layout == "scattered" else 90
     finished, listening = pair(tmp_path, samples)
     with pytest.raises(LoopNotFound) as missing:
-        find_loop(finished, listening, reference_bpm=90, time_signature="4")
+        find_loop(finished, listening, reference_bpm=bpm, time_signature="4")
     assert missing.value.code == code and missing.value.reason == loop_cut.REASONS[code]
 
 

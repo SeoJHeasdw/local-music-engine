@@ -723,7 +723,7 @@ export function syncCreate(): void {
   mount(refs.examples, (bgm ? BGM_EXAMPLES : EXAMPLES).map((example) =>
     h("button", { type: "button", class: "example", onClick: () => { if (!refs) return; refs.description.value = example; patch({ description: example }); refs.description.focus(); } }, example)));
   mount(refs.lyricsInstrumental, icon(bgm ? "loop" : "note", 18), bgm
-    ? h("div", null, h("b", null, "BGM이에요"), h("p", null, "가사 없이 만들고, 끊김 없이 반복되는 파일을 함께 만들어요. 반복용은 킥 드럼의 마디에 맞춰 자르기 때문에 드럼이 없는 곡에는 생기지 않을 수 있어요."))
+    ? h("div", null, h("b", null, "BGM이에요"), h("p", null, "가사 없이 만들고, 끊김 없이 반복되는 파일을 함께 만들어요. 반복용은 마디에 맞춰 자르고, 킥 드럼이 없으면 박에 맞춰요. 박이 고르지 않은 곡에는 생기지 않을 수 있어요."))
     : h("div", null, h("b", null, "연주곡이에요"), h("p", null, "가사 없이 [Instrumental]로 보내요. 노래를 넣으려면 위에서 ‘한국어’나 ‘영어’를 고르세요.")));
   mount(refs.versions, segmented([1, 2, 3, 4], draft.versions, (value) => String(value), (value) => { patch({ versions: value }); syncCreate(); }));
 
